@@ -8,7 +8,7 @@ const { spawn } = require('child_process');
 const { fail } = require('./library');
 const { captureRevisionFrames } = require('./preview-capture');
 
-const IGNORED = /(^|[\\/])(node_modules|\.git|\.vibemotion|\.claude|\.cache|\.hyperframes|\.next|out|dist|build|renders)([\\/]|$)|\.DS_Store$/;
+const IGNORED = /(^|[\\/])(node_modules|\.git|\.vibemotion|\.claude|\.cache|\.hyperframes|\.next|out|dist|build|renders|qc|\.brain)([\\/]|$)|\.DS_Store$/;
 const MODEL_LABELS = { opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku', fable: 'Fable' };
 const PROMPT_LIMIT = 14000; // the desktop deep link truncates prompts beyond ~14k chars
 

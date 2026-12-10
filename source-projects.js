@@ -5,7 +5,7 @@ const { createHash, randomUUID } = require('crypto');
 const { createReadStream } = require('fs');
 const { writeJson, fail } = require('./library');
 
-const excluded = new Set(['node_modules', '.git', '.claude', '.codex', '.ssh', '.aws', '.next', '.cache', '.hyperframes', '.vibemotion', '.remotion', 'out', 'dist', 'build', 'renders', 'runtime-cache', 'source-objects']);
+const excluded = new Set(['node_modules', '.git', '.claude', '.codex', '.ssh', '.aws', '.next', '.cache', '.hyperframes', '.vibemotion', '.remotion', 'out', 'dist', 'build', 'renders', 'runtime-cache', 'source-objects', 'qc', '.brain']); // qc, .brain: editor-brain QC frames and delivery records, not source
 const isSecret = (name) => /^\.env(?:\.|$)/.test(name) || /^(?:local-settings|credentials|auth)\.json$/.test(name) || /\.(?:pem|key)$/.test(name);
 const inside = (root, file) => file === root || file.startsWith(root + path.sep);
 const digest = async (file) => {
