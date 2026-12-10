@@ -1,0 +1,29 @@
+{
+  "name": "vibemotion",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Local revision studio for motion graphics made with code",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test tests/*.test.js",
+    "mcp": "node mcp.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.331",
+    "@remotion/browser-bundler": "4.0.540",
+    "@remotion/player": "4.0.540",
+    "esbuild": "0.28.2",
+    "hyperframes": "0.9.86",
+    "puppeteer-core": "25.18.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.540"
+  },
+  "allowScripts": {
+    "esbuild": true,
+    "@anthropic-ai/claude-code": true
+  }
+}

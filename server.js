@@ -1,0 +1,491 @@
+// Vibemotion Review — local review server. No dependencies, no cloud.
+// Stores projects in ./projects and writes exports to ./reviews.
+const http = require('http');
+const fs = require('fs');
+const fsp = fs.promises;
+const path = require('path');
+const { spawn, spawnSync } = require('child_process');
+const { pipeline } = require('stream');
+const { createLibrary, writeJson, fail } = require('./library');
+const { createSourceProjects, inside } = require('./source-projects');
+const { createSettings } = require('./settings');
+const { createAgent } = require('./agent');
+const { createClaudeSessions } = require('./claude-session');
+const { installIntegration } = require('./integrations');
+const { discoverProjects } = require('./project-discovery');
+const { createFolderPicker } = require('./folder-picker');
+const chooseFolder = createFolderPicker();
+const { createFrameGrabber } = require('./preview-capture');
+const { startAutoUpdate } = require('./updater');
+
+const ROOT = __dirname;
+const APP_DIR = path.join(ROOT, 'app');
+const DATA_DIR = process.env.VIBEMOTION_DATA_DIR || ROOT;
+const PROJECTS_DIR = path.join(DATA_DIR, 'projects');
+const REVIEWS_DIR = path.join(DATA_DIR, 'reviews');
+const library = createLibrary(PROJECTS_DIR);
+const previewWarnings = new Map();
+const START_PORT = Number(process.env.PORT) || 4747;
+const sources = createSourceProjects({ dataDir: DATA_DIR, appDir: ROOT, library });
+const settings = createSettings(DATA_DIR);
+const agent = createAgent({ dataDir: DATA_DIR, appDir: ROOT, library, sources, settings, getBaseUrl: () => `http://localhost:${server.address().port}` });
+const frames = createFrameGrabber({ getBaseUrl: () => `http://localhost:${server.address().port}` });
+const claude = createClaudeSessions({ library, sources, dataDir: DATA_DIR, getBaseUrl: () => `http://localhost:${server.address().port}` });
+
+fs.mkdirSync(PROJECTS_DIR, { recursive: true });
+fs.mkdirSync(REVIEWS_DIR, { recursive: true });
+
+const HAS_FFMPEG = spawnSync('ffmpeg', ['-version']).status === 0;
+const HAS_FFPROBE = spawnSync('ffprobe', ['-version']).status === 0;
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',
+  '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.m4v': 'video/mp4',
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.gif': 'image/gif',
+  '.webp': 'image/webp', '.svg': 'image/svg+xml', '.ico': 'image/x-icon',
+  '.ttf': 'font/ttf', '.woff': 'font/woff', '.woff2': 'font/woff2', '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg',
+};
+
+const safeId = (s) => /^[a-z0-9-]{6,64}$/i.test(s || '') ? s : null;
+const safeName = (s) => String(s || '').replace(/[^a-z0-9._-]+/gi, '_').replace(/^\.+/, '').slice(0, 120) || 'file';
+const slug = (s) => String(s || 'review').toLowerCase().replace(/\.[a-z0-9]+$/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'review';
+const projDir = (id) => path.join(PROJECTS_DIR, id);
+// Open a folder or URL: Finder/browser on macOS, the original Explorer/cmd call on Windows.
+const openWith = (t, winCmd, winArgs) => process.platform === 'win32' ? spawn(winCmd, winArgs, { detached: true, windowsHide: winCmd === 'cmd' }) : process.platform === 'darwin' ? spawn('open', [t], { detached: true }) : null;
+
+function send(res, code, body, type = 'application/json; charset=utf-8') {
+  const data = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
+  res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+  res.end(data);
+}
+
+function readBody(req, limit = 200 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = []; let size = 0;
+    req.on('data', (c) => { size += c.length; if (size > limit) { reject(new Error('Body too large')); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+async function readJson(file) { return JSON.parse(await fsp.readFile(file, 'utf8')); }
+
+function run(cmd, args) {
+  return new Promise((resolve) => {
+    const p = spawn(cmd, args, { windowsHide: true });
+    let out = '', err = '';
+    p.stdout.on('data', (d) => (out += d)); p.stderr.on('data', (d) => (err += d));
+    p.on('close', (code) => resolve({ code, out, err }));
+    p.on('error', (e) => resolve({ code: -1, out, err: String(e) }));
+  });
+}
+
+async function probe(file) {
+  if (!HAS_FFPROBE) return null;
+  const r = await run('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries',
+    'stream=width,height,r_frame_rate,avg_frame_rate,codec_name:format=duration', '-of', 'json', file]);
+  if (r.code !== 0) return null;
+  try {
+    const j = JSON.parse(r.out); const s = j.streams[0];
+    const rate = (str) => { const [a, b] = String(str || '0/1').split('/').map(Number); return b ? a / b : a; };
+    let fps = rate(s.avg_frame_rate) || rate(s.r_frame_rate) || 30;
+    const r2 = rate(s.r_frame_rate);
+    if (r2 && Math.abs(r2 - fps) < 0.05) fps = r2;
+    return { width: s.width, height: s.height, fps: Math.round(fps * 1000) / 1000, duration: Number(j.format.duration) || 0, codec: s.codec_name };
+  } catch { return null; }
+}
+
+// Build a scrub-friendly proxy: H.264, keyframe every 10 frames, fast decode, faststart.
+async function processProject(id) {
+  const dir = projDir(id);
+  const meta = await readJson(path.join(dir, 'project.json'));
+  const originalFps = meta.video.fps;
+  const src = path.join(dir, meta.video.source);
+  try {
+    const info = await probe(src);
+    if (info) Object.assign(meta.video, info);
+    if (HAS_FFMPEG && process.env.VIBEMOTION_AUTO_PROXY === '1') {
+      const r = await run('ffmpeg', ['-y', '-v', 'error', '-i', src, '-map', '0:v:0', '-map', '0:a:0?',
+        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-tune', 'fastdecode',
+        '-g', '10', '-keyint_min', '10', '-sc_threshold', '0', '-pix_fmt', 'yuv420p',
+        '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-fps_mode', 'passthrough',
+        '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', path.join(dir, 'proxy.mp4')]);
+      if (r.code === 0) meta.video.playback = 'proxy.mp4';
+      else { meta.video.playback = meta.video.source; meta.video.warning = 'Proxy failed: ' + r.err.split('\n').slice(-3).join(' '); }
+      // Filmstrip sprite for hover previews: 100 tiles, 10x10.
+      const dur = meta.video.duration || 1;
+      const th = 160;
+      const r2 = await run('ffmpeg', ['-y', '-v', 'error', '-i', path.join(dir, meta.video.playback),
+        '-vf', `fps=${(100 / dur).toFixed(5)},scale=-2:${th},tile=10x10`, '-frames:v', '1', '-q:v', '5', path.join(dir, 'sprite.jpg')]);
+      if (r2.code === 0) meta.video.sprite = { file: 'sprite.jpg', cols: 10, rows: 10, count: 100, th };
+      await run('ffmpeg', ['-y', '-v', 'error', '-ss', String(Math.min(1, dur / 3)), '-i', path.join(dir, meta.video.playback),
+        '-frames:v', '1', '-vf', 'scale=-2:360', '-q:v', '4', path.join(dir, 'thumb.jpg')]);
+      if (fs.existsSync(path.join(dir, 'thumb.jpg'))) meta.thumb = 'thumb.jpg';
+    } else {
+      meta.video.playback = meta.video.source;
+    }
+    meta.status = 'ready';
+  } catch (e) {
+    meta.status = 'ready';
+    meta.video.playback = meta.video.source;
+    meta.video.warning = String(e.message || e);
+  }
+  // Keep comments the client may have saved meanwhile.
+  await library.exclusive(async () => {
+    // A project may have been deleted while FFmpeg was running.
+    if (!fs.existsSync(path.join(dir, 'project.json'))) return;
+    const current = await readJson(path.join(dir, 'project.json'));
+    meta.comments = current.comments || [];
+    meta.name = current.name;
+    if (current.video.fps !== originalFps) meta.video.fps = current.video.fps;
+    await writeJson(path.join(dir, 'project.json'), meta);
+  });
+}
+
+function serveFile(req, res, file, immutable = false) {
+  fs.stat(file, (err, st) => {
+    if (res.destroyed || res.writableEnded) return;
+    if (err || !st.isFile()) return send(res, 404, { error: 'Not found' });
+    const stream = (options) => {
+      if (res.destroyed || res.writableEnded) return;
+      const input = fs.createReadStream(file, options);
+      try { pipeline(input, res, () => {}); }
+      catch { input.destroy(); if (!res.destroyed) res.destroy(); }
+    };
+    const type = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
+    const range = req.headers.range;
+    if (range) {
+      const m = /bytes=(\d*)-(\d*)/.exec(range);
+      let start = m && m[1] ? parseInt(m[1], 10) : 0;
+      let end = m && m[2] ? parseInt(m[2], 10) : st.size - 1;
+      if (m && !m[1] && m[2]) { start = st.size - parseInt(m[2], 10); end = st.size - 1; }
+      if (start >= st.size || start > end) {
+        res.writeHead(416, { 'Content-Range': `bytes */${st.size}` }); return res.end();
+      }
+      end = Math.min(end, st.size - 1);
+      res.writeHead(206, { 'Content-Type': type, 'Content-Range': `bytes ${start}-${end}/${st.size}`,
+        'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1, 'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache' });
+      if (req.method === 'HEAD') return res.end();
+      stream({ start, end });
+    } else {
+      res.writeHead(200, { 'Content-Type': type, 'Content-Length': st.size, 'Accept-Ranges': 'bytes', 'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache' });
+      if (req.method === 'HEAD') return res.end();
+      stream();
+    }
+  });
+}
+
+async function listProjects() {
+  const data = await library.read();
+  return data.projects.map((project) => library.summary(data, project))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+async function uploadVersion(req, parentId) {
+  // Validate the destination before accepting a potentially large upload.
+  if (parentId) library.groupFor(await library.read(), parentId);
+  const name = String(req.headers['x-filename'] ? decodeURIComponent(req.headers['x-filename']) : 'video.mp4').slice(0, 240);
+  const ext = path.extname(name).toLowerCase();
+  if (!['.mp4', '.mov', '.webm', '.m4v', '.mkv', '.avi'].includes(ext)) throw fail('Choose a supported video file.');
+  const id = Date.now().toString(36) + '-' + require('crypto').randomBytes(5).toString('hex');
+  const dir = projDir(id), source = 'source' + ext;
+  await fsp.mkdir(path.join(dir, 'assets'), { recursive: true });
+  try {
+    await new Promise((resolve, reject) => pipeline(req, fs.createWriteStream(path.join(dir, source)), (err) => err ? reject(err) : resolve()));
+    if (!fs.statSync(path.join(dir, source)).size) throw fail('The uploaded video is empty.');
+    return await library.exclusive(async () => {
+      const data = await library.read();
+      const project = parentId ? library.groupFor(data, parentId) : { id, name, createdAt: Date.now(), versionIds: [] };
+      const meta = { id, name, createdAt: Date.now(), updatedAt: Date.now(), status: 'processing',
+        video: { source, playback: null, width: 0, height: 0, fps: 30, duration: 0 }, comments: [] };
+      project.versionIds.push(id);
+      if (!parentId) data.projects.push(project);
+      data.versions.set(id, meta);
+      await writeJson(path.join(dir, 'project.json'), meta);
+      await library.save(data);
+      processProject(id).catch((e) => console.error('process', e));
+      return library.detail(data, id);
+    });
+  } catch (e) { await fsp.rm(dir, { recursive: true, force: true }); throw e; }
+}
+
+async function importVersions(id, incoming) {
+  if (!Array.isArray(incoming.projectIds) || !incoming.projectIds.length || incoming.projectIds.some((v) => !safeId(v))) {
+    throw fail('Select projects to group.');
+  }
+  return library.exclusive(async () => {
+    const data = await library.read(), target = library.groupFor(data, id);
+    const sources = [...new Set(incoming.projectIds)].map((sourceId) => library.groupFor(data, sourceId));
+    if (sources.some((p) => p.id === target.id)) throw fail('A project cannot be added to itself.');
+    const ids = [...new Set([...target.versionIds, ...sources.flatMap((p) => p.versionIds)])];
+    // Existing uploads become versions in their original upload order.
+    target.versionIds = incoming.order === 'append' ? ids : ids.sort((a, b) => data.versions.get(a).createdAt - data.versions.get(b).createdAt || a.localeCompare(b));
+    const sourceIds = new Set(sources.map((p) => p.id));
+    data.projects = data.projects.filter((p) => !sourceIds.has(p.id));
+    if (typeof incoming.name === 'string' && incoming.name.trim()) target.name = incoming.name.trim().slice(0, 120);
+    await library.save(data);
+    return library.detail(data, target.versionIds.at(-1));
+  });
+}
+
+async function writeExport(id, body) {
+  const meta = library.detail(await library.read(), id);
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  const dir = path.join(REVIEWS_DIR, slug(meta.projectName) + '-' + meta.projectId, 'v' + meta.versionNumber + '-' + meta.id, stamp + '-' + require('crypto').randomBytes(3).toString('hex'));
+  await fsp.mkdir(dir, { recursive: true });
+  for (const [rel, b64] of Object.entries(body.images || {})) {
+    const clean = rel.split('/').map(safeName).join(path.sep);
+    const target = path.join(dir, clean);
+    if (!target.startsWith(dir)) continue;
+    await fsp.mkdir(path.dirname(target), { recursive: true });
+    await fsp.writeFile(target, Buffer.from(String(b64).replace(/^data:[^,]+,/, ''), 'base64'));
+  }
+  // Copy pasted reference images.
+  for (const [rel, asset] of Object.entries(body.assets || {})) {
+    const from = path.join(projDir(id), 'assets', safeName(asset));
+    const target = path.join(dir, rel.split('/').map(safeName).join(path.sep));
+    if (!target.startsWith(dir) || !fs.existsSync(from)) continue;
+    await fsp.mkdir(path.dirname(target), { recursive: true });
+    await fsp.copyFile(from, target);
+  }
+  await fsp.writeFile(path.join(dir, 'REVIEW.md'), String(body.md || ''));
+  await writeJson(path.join(dir, 'review.json'), body.json || {});
+  return dir;
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, 'http://localhost');
+    const p = decodeURIComponent(url.pathname);
+    const parts = p.split('/').filter(Boolean);
+
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+      const origin = req.headers.origin;
+      if (origin && origin !== `http://${req.headers.host}`) return send(res, 403, { error: 'Only this app can make changes to the local library.' });
+    }
+
+    if (parts[0] === 'runtime' && parts[1] === 'hyperframes-runtime.js') { res.setHeader('Access-Control-Allow-Origin', '*'); return serveFile(req, res, path.join(ROOT, 'node_modules/hyperframes/dist/hyperframe.runtime.iife.js')); }
+    if (parts[0] === 'runtime' && parts[1] === 'hyperframes-player.js') { res.setHeader('Access-Control-Allow-Origin', '*'); return serveFile(req, res, path.join(ROOT, 'node_modules/hyperframes/dist/hyperframes-player.global.js')); }
+    if (parts[0] === 'runtime' && ['hyperframes-bridge.js', 'preview-seek.js', 'preview-warm.js'].includes(parts[1])) { res.setHeader('Access-Control-Allow-Origin', '*'); return serveFile(req, res, path.join(ROOT, 'runtime', parts[1])); }
+    if (parts[0] === 'capture' && safeId(parts[1])) {
+      const channel = url.searchParams.get('channel');
+      if (!/^[a-z0-9-]{6,64}$/i.test(channel || '')) throw fail('Invalid capture channel.');
+      return send(res, 200, `<!doctype html><html><head><style>html,body,iframe{margin:0;width:100%;height:100%;border:0;overflow:hidden;background:#08080a}</style></head><body><iframe id="preview" sandbox="allow-scripts" allow="autoplay" src="/preview/${parts[1]}/?channel=${channel}"></iframe><script>window.addEventListener('message',event=>{if(event.source===window&&event.origin===location.origin&&event.data?.channel==='${channel}'&&event.data.command)document.getElementById('preview').contentWindow.postMessage(event.data,'*')});</script></body></html>`, 'text/html; charset=utf-8');
+    }
+    if (parts[0] === 'preview' && safeId(parts[1])) {
+      const id = parts[1];
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      const built = await sources.build(id);
+      if (parts[2] === 'preview.js') return serveFile(req, res, built.output);
+      if (parts[2] === 'assets.json') return send(res, 200, { files: built.entries.filter((f) => !/(?:^|\/)\./.test(f.path) && /\.(?:png|jpe?g|webp|gif|svg|avif|woff2?|ttf|otf|mp4|webm|mov|m4v|mp3|wav|m4a|aac|ogg)$/i.test(f.path)) });
+      if (parts[2] === 'files') {
+        const rel = parts.slice(3).join('/');
+        if (!built.files.has(rel)) {
+          if (!previewWarnings.has(id)) previewWarnings.set(id, new Set()); previewWarnings.get(id).add(rel);
+          if (/\.(?:png|jpe?g|webp|gif|svg)$/i.test(rel)) {
+            const label = rel.replace(/[<>&\"']/g, '').slice(-90);
+            return send(res, 200, `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="640" viewBox="0 0 640 640"><rect width="640" height="640" fill="#263141"/><rect x="12" y="12" width="616" height="616" fill="none" stroke="#a9b9cc" stroke-dasharray="12 12"/><text x="320" y="290" text-anchor="middle" font-family="sans-serif" font-size="30" fill="#fff">Missing source image</text><text x="320" y="340" text-anchor="middle" font-family="sans-serif" font-size="16" fill="#cad4df">${label}</text></svg>`, 'image/svg+xml');
+          }
+          return send(res, 404, { error: 'Snapshot asset not found: ' + rel });
+        }
+        const file = path.resolve(built.workspace, rel);
+        if (!inside(built.workspace, file)) return send(res, 403, { error: 'Invalid asset path.' });
+        if (built.meta.source.engine === 'hyperframes' && rel === built.meta.source.entry) {
+          const html = (await fsp.readFile(file, 'utf8')).replace(/<head([^>]*)>/i, '<head$1><script>window.__timelines=window.__timelines||{};</script>');
+          return send(res, 200, html, 'text/html; charset=utf-8');
+        }
+        return serveFile(req, res, file, true);
+      }
+      const channel = /^[a-z0-9-]{6,64}$/i.test(url.searchParams.get('channel') || '') ? url.searchParams.get('channel') : id;
+      const bootstrap = JSON.stringify({ channel, compositionId: built.meta.source.compositionId, sourceUrl: `http://${req.headers.host}/preview/${id}/files/${built.meta.source.entry}`, fps: built.meta.source.fps || 30, parentOrigin: `http://${req.headers.host}` }).replace(/</g, '\\u003c');
+      const script = `<script>window.__VM=${bootstrap};window.remotion_staticBase='/preview/${id}/files/public';window.addEventListener('error',e=>!e.message.startsWith('ResizeObserver loop')&&parent.postMessage({channel:window.__VM.channel,type:'vm:error',message:e.message},window.__VM.parentOrigin));</script>`;
+      if (built.meta.source.engine === 'hyperframes') {
+        return send(res, 200, `<!doctype html><html><head><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#08080a}hyperframes-player{display:block;width:100%;height:100%}</style>${script}<script src="/runtime/hyperframes-player.js"></script></head><body><hyperframes-player runtime-src="/runtime/hyperframes-runtime.js"></hyperframes-player><script type="module" crossorigin="anonymous" src="/runtime/hyperframes-bridge.js"></script></body></html>`, 'text/html; charset=utf-8');
+      }
+      return send(res, 200, `<!doctype html><html><head><style>html,body,#preview{margin:0;width:100%;height:100%;overflow:hidden;background:#08080a;color:#eee;font:14px system-ui}</style>${script}</head><body><div id="preview"></div><script crossorigin="anonymous" src="/preview/${id}/preview.js"></script></body></html>`, 'text/html; charset=utf-8');
+    }
+
+    if (parts[0] === 'api') {
+      if (p === '/api/settings' && req.method === 'GET') return send(res, 200, await settings.publicState());
+      if (p === '/api/settings' && req.method === 'PUT') return send(res, 200, await settings.save(JSON.parse((await readBody(req)).toString('utf8'))));
+      if (p === '/api/claude/status' && req.method === 'GET') return send(res, 200, await agent.status());
+      if (p === '/api/claude/login' && req.method === 'POST') return send(res, 200, await agent.login());
+      if (p === '/api/integrations/install' && req.method === 'POST') {
+        const input = JSON.parse((await readBody(req)).toString('utf8'));
+        return send(res, 200, await installIntegration(input.kind, { appDir: ROOT, baseUrl: `http://${req.headers.host}`, binary: agent.binary }));
+      }
+      if (p === '/api/source-projects/browse' && req.method === 'POST') {
+        const folder = await chooseFolder();
+        return send(res, 200, folder ? await discoverProjects(folder) : { cancelled: true });
+      }
+      if (p === '/api/source-projects/discover' && req.method === 'POST') {
+        const input = JSON.parse((await readBody(req, 8192)).toString('utf8'));
+        return send(res, 200, await discoverProjects(input.path));
+      }
+      if (p === '/api/source-projects' && req.method === 'POST') return send(res, 200, await sources.register(JSON.parse((await readBody(req)).toString('utf8'))));
+      if (p === '/api/dictate' && req.method === 'POST') return send(res, 200, await settings.transcribe(await readBody(req, 25 * 1024 * 1024), req.headers['content-type'] || '', req.headers['x-provider']));
+      if (parts[1] === 'jobs' && safeId(parts[2])) {
+        if (parts.length === 3 && req.method === 'GET') return send(res, 200, await agent.readJob(parts[2]));
+        if (parts[3] === 'retry' && req.method === 'POST') return send(res, 200, await agent.retry(parts[2]));
+        if (parts[3] === 'cancel' && req.method === 'POST') return send(res, 200, await agent.cancel(parts[2]));
+      }
+
+      if (p === '/api/info') return send(res, 200, { app: 'vibemotion', version: '0.2.0', ffmpeg: HAS_FFMPEG, ffprobe: HAS_FFPROBE, reviewsDir: REVIEWS_DIR });
+      if (p === '/api/projects' && req.method === 'GET') return send(res, 200, await listProjects());
+
+      if (p === '/api/projects' && req.method === 'POST') return send(res, 200, await uploadVersion(req));
+
+      const id = safeId(parts[2]);
+      if (parts[1] === 'projects' && id) {
+        library.groupFor(await library.read(), id);
+        const file = path.join(projDir(id), 'project.json');
+        if (parts.length === 3 && req.method === 'GET') return send(res, 200, library.detail(await library.read(), id));
+        if (parts[3] === 'versions' && parts.length === 4 && req.method === 'POST') {
+          return send(res, 200, await uploadVersion(req, id));
+        }
+        if (parts[3] === 'versions' && parts[4] === 'import' && parts.length === 5 && req.method === 'POST') {
+          return send(res, 200, await importVersions(id, JSON.parse((await readBody(req)).toString('utf8'))));
+        }
+        if (parts[3] === 'frame' && req.method === 'GET') {
+          // One frame of a source version as a JPEG, for review exports (no video is encoded).
+          const meta = library.detail(await library.read(), id);
+          if (!meta.source) throw fail('Only source projects need frame capture.');
+          const f = Math.max(0, Math.floor(Number(url.searchParams.get('f')) || 0));
+          return send(res, 200, Buffer.from(await frames.grab(meta, f)), 'image/jpeg');
+        }
+        if (parts[3] === 'preview-warnings' && req.method === 'GET') return send(res, 200, { missing: [...(previewWarnings.get(id) || [])] });
+        if (parts[3] === 'source-file' && req.method === 'GET') return send(res, 200, await sources.readSourceFile(id, url.searchParams.get('path')));
+        if (parts[3] === 'source-edits' && req.method === 'POST') {
+          if ((await agent.list(id)).some((j) => j.status === 'running')) throw fail('Wait for the current job to finish.', 409);
+          return send(res, 200, await sources.editSource(id, JSON.parse((await readBody(req)).toString('utf8'))));
+        }
+        if (parts[3] === 'checkpoint' && req.method === 'POST') return send(res, 200, await sources.checkpoint(id, JSON.parse((await readBody(req)).toString('utf8') || '{}')));
+        if (parts[3] === 'send-to-claude' && req.method === 'POST') return send(res, 200, await claude.send(id, JSON.parse((await readBody(req)).toString('utf8') || '{}')));
+        if (parts[3] === 'live' && req.method === 'GET') return send(res, 200, await claude.state(id));
+        if (parts[3] === 'events' && req.method === 'GET') {
+          // Server-sent events: render progress reaches the page the moment the renderer reports it.
+          const projectId = library.groupFor(await library.read(), id).id;
+          res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
+          res.write('retry: 1000\n\n');
+          const onJob = (job) => { if (job.projectId !== projectId || res.writableEnded) return; const { packet, ...slim } = job; res.write(`event: job\ndata: ${JSON.stringify(slim)}\n\n`); };
+          for (const job of agent.live.values()) onJob(job);
+          const ping = setInterval(() => res.write(': ping\n\n'), 15000);
+          agent.events.on('job', onJob);
+          req.on('close', () => { clearInterval(ping); agent.events.off('job', onJob); });
+          return;
+        }
+        if (parts[3] === 'claude-model' && req.method === 'GET') return send(res, 200, await claude.model(id));
+        if (parts[3] === 'revisions' && req.method === 'GET') return send(res, 200, await agent.list(id));
+        if (parts[3] === 'revisions' && req.method === 'POST') return send(res, 200, await agent.enqueue(id, JSON.parse((await readBody(req)).toString('utf8'))));
+        if (parts[3] === 'context' && req.method === 'GET') {
+          const meta = library.detail(await library.read(), id);
+          return send(res, 200, await agent.context(id, meta.comments.filter((c) => c.kind !== 'keep')));
+        }
+        if (parts[3] === 'finalize' && req.method === 'POST') {
+          const input = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+          if (input.render !== true) throw fail('Confirm Finalize & Render to create a video file.');
+          if (previewWarnings.get(id)?.size) throw fail('Restore the missing source assets and refresh source before finalizing.', 409);
+          return send(res, 200, await agent.finalize(id));
+        }
+        if (parts.length === 3 && req.method === 'PUT') {
+          const incoming = JSON.parse((await readBody(req)).toString('utf8'));
+          const updatedAt = await library.exclusive(async () => {
+            const data = await library.read(), project = library.groupFor(data, id);
+            const meta = data.versions.get(id);
+            if (!meta) throw fail('Version not found.', 404);
+            if (Array.isArray(incoming.comments)) meta.comments = incoming.comments;
+            if (incoming.previewMetadata && meta.source) {
+              const v = incoming.previewMetadata;
+              if (['fps','width','height','duration'].every((k) => Number.isFinite(v[k]) && v[k] > 0) && v.fps <= 240 && v.width <= 16384 && v.height <= 16384) Object.assign(meta.video, v);
+            }
+            if (incoming.fps && Number(incoming.fps) > 0) meta.video.fps = Number(incoming.fps);
+            meta.updatedAt = Date.now();
+            await writeJson(file, meta);
+            const name = incoming.projectName || incoming.name;
+            if (typeof name === 'string' && name.trim() && name.trim() !== project.name) {
+              project.name = name.trim().slice(0, 120);
+              await library.save(data);
+            }
+            return meta.updatedAt;
+          });
+          return send(res, 200, { ok: true, updatedAt });
+        }
+        if (parts.length === 3 && req.method === 'DELETE') {
+          await library.exclusive(async () => {
+            const data = await library.read(), project = library.groupFor(data, id);
+            if (project.versionIds.some((v) => data.versions.get(v).status === 'processing')) throw fail('Wait for video processing to finish before deleting this project.', 409);
+            for (const versionId of project.versionIds) await fsp.rm(projDir(versionId), { recursive: true, force: true });
+            data.projects = data.projects.filter((p) => p.id !== project.id);
+            await library.save(data);
+          });
+          return send(res, 200, { ok: true });
+        }
+        if (parts[3] === 'assets' && req.method === 'POST') {
+          const buf = await readBody(req, 30 * 1024 * 1024);
+          const type = String(req.headers['content-type'] || 'image/png');
+          const ext = type.includes('jpeg') ? '.jpg' : type.includes('webp') ? '.webp' : type.includes('gif') ? '.gif' : '.png';
+          const name = 'ref-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6) + ext;
+          await fsp.writeFile(path.join(projDir(id), 'assets', name), buf);
+          return send(res, 200, { name });
+        }
+        if (parts[3] === 'export' && req.method === 'POST') {
+          const body = JSON.parse((await readBody(req)).toString('utf8'));
+          const dir = await writeExport(id, body);
+          return send(res, 200, { ok: true, dir });
+        }
+        if (parts[3] === 'open-folder' && req.method === 'POST') {
+          const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+          const target = path.resolve(String(body.dir || REVIEWS_DIR));
+          if (target.startsWith(REVIEWS_DIR)) openWith(target, 'explorer', [target]);
+          return send(res, 200, { ok: true });
+        }
+      }
+      return send(res, 404, { error: 'Unknown API route' });
+    }
+
+    if (parts[0] === 'media' && safeId(parts[1]) && parts[2]) {
+      const sub = parts.slice(2).map(safeName).join(path.sep);
+      const file = path.join(projDir(parts[1]), sub);
+      if (!file.startsWith(projDir(parts[1]))) return send(res, 403, { error: 'Forbidden' });
+      return serveFile(req, res, file);
+    }
+
+    const rel = p === '/' ? 'index.html' : p.replace(/^\/+/, '');
+    const file = path.join(APP_DIR, rel);
+    if (!inside(APP_DIR, file)) return send(res, 403, { error: 'Forbidden' });
+    return serveFile(req, res, file);
+  } catch (e) {
+    console.error(e);
+    if (!res.headersSent && !res.destroyed) send(res, e.status || (e instanceof SyntaxError ? 400 : 500), { error: String(e.message || e) });
+  }
+});
+
+function listen(port, tries = 0) {
+  server.once('error', (e) => {
+    if (e.code === 'EADDRINUSE' && tries < 10) listen(port + 1, tries + 1);
+    else { console.error(e); process.exit(1); }
+  });
+  server.listen(port, '127.0.0.1');
+}
+server.once('listening', () => {
+  const url = `http://localhost:${server.address().port}`;
+  console.log(`\n  Vibemotion Review running at ${url}`);
+  console.log(`  Exports go to ${REVIEWS_DIR}`);
+  console.log('  Live source previews do not render videos. Finalize & Render creates the final file.');
+  fsp.mkdir(path.join(DATA_DIR, 'runtime-cache'), { recursive: true }).then(() => writeJson(path.join(DATA_DIR, 'runtime-cache', 'server.json'), { url, pid: process.pid })).catch((e) => console.error('Local connection metadata:', e.message));
+  agent.recover().catch((e) => console.error('Job recovery:', e.message));
+  startAutoUpdate({ isIdle: async () => {
+    const dir = path.join(DATA_DIR, 'jobs');
+    const names = await fsp.readdir(dir).catch(() => []);
+    for (const name of names) if (name.endsWith('.json')) {
+      const job = JSON.parse(await fsp.readFile(path.join(dir, name), 'utf8').catch(() => '{}'));
+      if (['queued', 'running'].includes(job.status)) return false;
+    }
+    return true;
+  } });
+  if (process.argv.includes('--open')) openWith(url, 'cmd', ['/c', 'start', '', url]);
+});
+listen(START_PORT);

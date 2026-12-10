@@ -1,0 +1,9 @@
+node_modules/
+projects/
+reviews/
+source-objects/
+runtime-cache/
+local-settings.json
+.DS_Store
+jobs/
+Sample Videos/
