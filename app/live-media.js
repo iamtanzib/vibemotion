@@ -6,6 +6,7 @@ export class LiveMedia extends EventTarget {
     this._time = 0; this.paused = true; this.duration = 0; this.videoWidth = 1920; this.videoHeight = 1080;
     this._volume = 1; this._muted = false; this._loop = false; this._rate = 1; this.readyState = 0; this.errorMessage = '';
     this._target = 0; this._scrubbing = false; this._playAfterSeek = false; this.frameCallbacks = new Map(); this.frameSequence = 0;
+    this.inkWaits = new Map(); this.inkSequence = 0;
     this.seeks = new LatestSeekQueue({ fps: () => this.fps || 30,
       send: (request) => this.command('seek', request.value, request.requestId),
       settled: (message) => {
@@ -31,8 +32,16 @@ export class LiveMedia extends EventTarget {
         if (wasPaused !== this.paused || m.type === 'vm:ended') this.dispatchEvent(new Event(m.type.slice(3)));
       }
       if (m.type === 'vm:error') { this.errorMessage = m.message; this.dispatchEvent(new Event('error')); }
+      if (m.type === 'vm:ink') { const done = this.inkWaits.get(m.requestId); this.inkWaits.delete(m.requestId); if (done) done(m); }
     };
     window.addEventListener('message', this.receive);
+  }
+  // Captions tab: show an unsaved caption document live (null restores the saved one).
+  setCaptions(doc) { this.command('captions', doc); }
+  // Ink boxes of the caption elements on the current frame: [{id:'block/el', l, t, r, b, size}] or null if the project has no CaptionLayer.
+  ink() {
+    const id = ++this.inkSequence;
+    return new Promise((resolve) => { this.inkWaits.set(id, (m) => resolve(m.ink)); this.command('ink', null, id); setTimeout(() => { if (this.inkWaits.delete(id)) resolve(null); }, 1500); });
   }
   command(command, value, requestId) { this.element.contentWindow?.postMessage({ channel: this.channel, command, value, requestId }, '*'); }
   set src(value) { this._src = value; this.element.src = `/preview/${this.versionId}/?channel=${this.channel}`; }

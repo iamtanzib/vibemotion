@@ -423,3 +423,71 @@ button.logo:hover { background: #fff; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ---------- Captions tab ---------- */
+.panel-tabs button { height: 28px; padding: 0 12px; font-size: 13px; }
+.cap-hide { display: none !important; }
+.cap-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.cap-bar { display: flex; align-items: center; gap: 6px; padding: 0 16px 10px; border-bottom: 1px solid var(--line); }
+.cap-body { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 16px 16px; }
+.cap-empty { padding: 40px 20px; text-align: center; color: var(--text-2); }
+.cap-sec { padding: 12px 0; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 9px; }
+.cap-h { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.cap-h .chip { background: var(--chip); padding: 2px 8px; border-radius: 6px; font-weight: 600; }
+.cap-small { font-size: 11px; }
+.cap-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.cap-grid2 label, .cap-word-edit label { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--muted); }
+.cap-panel input[type=number], .cap-panel input.cap-text, .cap-panel input.cap-wtext { height: 30px; background: var(--chip); border: 0; box-shadow: 0 0 0 1px var(--line-2); border-radius: 8px; padding: 0 8px; min-width: 0; }
+.cap-panel input.cap-text { font-size: 15px; height: 36px; }
+.cap-panel select { width: 100%; }
+.cap-row-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+.btn.danger { color: #FF8B8B; }
+.cap-seg { align-self: flex-start; flex-wrap: wrap; }
+.cap-slider { display: grid; grid-template-columns: 64px 1fr 70px; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); }
+.cap-colors { display: flex; gap: 6px; align-items: center; }
+.cap-colors button { width: 26px; height: 26px; border-radius: 50%; border: 0; box-shadow: 0 0 0 1px var(--line-2); }
+.cap-colors button.on { box-shadow: 0 0 0 2px var(--accent-text); }
+.cap-colors input[type=color] { width: 28px; height: 28px; border: 0; padding: 0; background: none; }
+.cap-layers { display: flex; flex-direction: column; gap: 4px; }
+.cap-layer { display: flex; align-items: center; gap: 8px; padding: 5px 6px 5px 8px; border-radius: 8px; background: var(--card-2); cursor: pointer; }
+.cap-layer.on { box-shadow: 0 0 0 1px var(--accent-text); background: var(--accent-soft); }
+.cap-lt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cap-role { font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 5px; background: var(--chip-2); color: var(--muted); }
+.cap-role.hero { background: #3A3220; color: #E8C38B; }
+.icon-btn.sm { width: 24px; height: 24px; font-size: 12px; }
+.cap-words-list { display: flex; flex-wrap: wrap; gap: 3px; max-height: 132px; overflow-y: auto; }
+.cap-word { padding: 2px 6px; border-radius: 6px; background: var(--card-2); color: var(--text-2); cursor: pointer; font-size: 12px; }
+.cap-word.inb { background: #23282F; color: var(--text); }
+.cap-word.sel { background: var(--accent); color: #fff; }
+.cap-word-edit { display: grid; grid-template-columns: 1fr 76px 76px; gap: 6px; align-items: end; }
+.cap-word-edit .cap-wtext { grid-column: 1 / -1; }
+.cap-word-edit .cap-nudge { display: flex; gap: 4px; grid-column: 1 / 2; }
+.cap-word-edit [data-act=newFromWords] { grid-column: 2 / 4; }
+.cap-tpls { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.cap-tpl { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 8px; border: 0; border-radius: 10px; background: var(--card-2); color: var(--text-2); font-size: 11px; text-align: left; }
+.cap-tpl:hover { box-shadow: 0 0 0 1px var(--accent-text); color: var(--text); }
+.cap-thumb { display: flex; flex-direction: column; gap: 3px; height: 44px; justify-content: center; padding: 0 6px; background: #0B0C0E; border-radius: 6px; }
+.cap-thumb i { display: block; border-radius: 2px; }
+.cap-tpl-del { position: absolute; top: 2px; right: 6px; font-style: normal; color: var(--muted); }
+.cap-ov { position: absolute; inset: 0; z-index: 3; }
+.cap-box { position: absolute; border: 1px dashed rgba(255,255,255,.28); border-radius: 2px; cursor: move; }
+.cap-box.inb { border-color: rgba(140,156,255,.55); }
+.cap-box.on { border: 1.5px solid var(--accent-text); background: rgba(76,99,255,.08); }
+.cap-handle { position: absolute; right: -6px; bottom: -6px; width: 12px; height: 12px; border-radius: 3px; background: var(--accent-text); cursor: nwse-resize; }
+.cap-tl { display: flex; flex-direction: column; gap: 6px; }
+.cap-tl-bar { display: flex; align-items: center; gap: 10px; font-size: 11px; }
+.cap-tl-title { font-weight: 600; font-size: 12px; }
+.cap-tl-scroll { overflow-x: auto; overflow-y: hidden; border-radius: 8px; background: #111316; }
+.cap-tl-inner { position: relative; min-width: 100%; padding: 4px 0; }
+.cap-row { position: relative; height: 26px; margin-bottom: 3px; }
+.cap-blk { position: absolute; top: 0; height: 26px; display: flex; align-items: center; border-radius: 6px; background: #2B3550; color: #DDE3FF; font-size: 11px; overflow: hidden; cursor: grab; box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); }
+.cap-blk.broll { background: #3B3424; color: #F3E3C2; }
+.cap-blk.on { box-shadow: inset 0 0 0 2px var(--accent-text); }
+.cap-blk span, .cap-w span { flex: 1; min-width: 0; padding: 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+.cap-edge { flex: 0 0 6px; align-self: stretch; cursor: ew-resize; }
+.cap-edge:hover { background: rgba(255,255,255,.25); }
+.cap-words { position: relative; height: 22px; }
+.cap-w { position: absolute; top: 0; height: 22px; display: flex; align-items: center; border-radius: 4px; background: #1E2126; color: var(--text-2); font-size: 10px; overflow: hidden; cursor: pointer; box-shadow: inset 0 0 0 1px #2A2E34; }
+.cap-w.sel { background: var(--accent); color: #fff; }
+.cap-w .cap-edge { flex-basis: 4px; }
+.cap-head { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--rec); pointer-events: none; }

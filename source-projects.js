@@ -19,6 +19,7 @@ function createSourceProjects({ dataDir, appDir, library }) {
   const objectsDir = path.join(dataDir, 'source-objects');
   const cacheDir = path.join(dataDir, 'runtime-cache');
   const builds = new Map();
+  const hashCache = new Map(); // 'path|size|mtime' -> sha256
   async function snapshot(root) {
     root = await fsp.realpath(root);
     await fsp.mkdir(objectsDir, { recursive: true });
@@ -31,8 +32,11 @@ function createSourceProjects({ dataDir, appDir, library }) {
         const file = path.join(dir, entry.name);
         if (entry.isDirectory()) { await visit(file); continue; }
         if (!entry.isFile()) continue;
-        const before = await fsp.stat(file), hash = await digest(file), after = await fsp.stat(file);
+        // Unchanged files (same path, size and modified time) reuse their hash: big footage is hashed once per run.
+        const before = await fsp.stat(file), key = `${file}|${before.size}|${before.mtimeMs}`;
+        const hash = hashCache.get(key) || await digest(file), after = await fsp.stat(file);
         if (before.size !== after.size || before.mtimeMs !== after.mtimeMs) throw fail('Source changed while saving. Try again.', 409);
+        hashCache.set(key, hash);
         const object = path.join(objectsDir, hash);
         try { await fsp.copyFile(file, object, fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE); }
         catch (e) { if (e.code !== 'EEXIST') throw e; }

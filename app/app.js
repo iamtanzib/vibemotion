@@ -4,6 +4,7 @@ import { buildExport, fmtTime, renderSketch, sketchSize } from './export.js';
 import { LiveMedia } from './live-media.js';
 import { openCompare } from './compare.js';
 import { openConnections, wireDictation, openSourceProject } from './connections.js';
+import { createCaptionEditor } from './captions.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const root = $('#root');
@@ -25,6 +26,7 @@ const P = {
   edit: 'M4 20h4L19 9l-4-4L4 16v4z', trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
   clock: 'M12 7v5l3 2M12 3a9 9 0 100 18 9 9 0 000-18z', back: 'M15 6l-6 6 6 6', upload: 'M12 16V4M7 9l5-5 5 5M4 20h16',
   check: 'M5 12l5 5 9-10', fwd: 'M9 6l6 6-6 6', arrow: 'M5 12h14M13 6l6 6-6 6', compare: 'M3 5h8v14H3zM13 5h8v14h-8z', folder: 'M3 18V6a1 1 0 011-1h5l2 2h9a1 1 0 011 1v10a1 1 0 01-1 1H4a1 1 0 01-1-1z', gear: 'M12 9a3 3 0 100 6 3 3 0 000-6zM19 12h2M3 12h2M12 3v2M12 19v2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4L7 17M17 7l1.4-1.4', search: 'M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-3.5-3.5', more: 'M5 12h.01M12 12h.01M19 12h.01',
+  undo: 'M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 010 11H11', redo: 'M15 14l5-5-5-5M20 9H9.5a5.5 5.5 0 000 11H13',
   mic: 'M12 3a3 3 0 00-3 3v6a3 3 0 006 0V6a3 3 0 00-3-3zM5 11a7 7 0 0014 0M12 18v3', send: 'M4 12l16-8-6 16-2-7-8-1z', export: 'M12 4v12M7 11l5 5 5-5M4 20h16', x: 'M6 6l12 12M18 6L6 18',
 };
 const fmtEta = (ms) => { const s = Math.max(1, Math.round(ms / 1000)); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s` : `${Math.floor(s / 3600)}h ${String(Math.floor(s / 60) % 60).padStart(2, '0')}m`; };
@@ -310,6 +312,7 @@ async function openReview(id, epoch) {
     sprite: null, thumbCache: new Map(),
   };
   const fpsOpts = [...new Set([...FPS_OPTIONS, S.fps])].sort((a, b) => a - b);
+  let capEditor = null; // Captions tab, created on first open
 
   const versionChips = p.versions.map((v) => `<button class="vchip ${v.id === id ? 'on' : ''}" data-version="${v.id}" title="${esc(v.name)} · ${new Date(v.createdAt).toLocaleString()}">V${v.number}${v.number === p.versions.length ? '<small>latest</small>' : ''}</button>`).join('');
   root.innerHTML = `
@@ -367,7 +370,7 @@ async function openReview(id, epoch) {
       <aside class="panel" id="panel">
         <div class="panel-resizer" id="resizer" title="Drag to resize · double-click to reset"></div>
         <div class="panel-head">
-          <h2>${p.source ? 'Notes for Claude' : 'Notes'}</h2><span class="count" id="count"></span>
+          ${p.source ? '<div class="seg panel-tabs" id="panelTabs"><button data-tab="notes" class="on">Notes</button><button data-tab="captions">Captions</button></div>' : '<h2>Notes</h2>'}<span class="count" id="count"></span>
           <div class="spacer"></div>
           <div class="seg small" id="filters"><button data-f="all" class="on">All</button><button data-f="fix">Change</button><button data-f="keep">Keep</button></div>
         </div>
@@ -465,6 +468,7 @@ async function openReview(id, epoch) {
       $('#tcNow').textContent = fmtF(f);
       $('#frNow').textContent = String(f);
       overlay.render();
+      capEditor?.onFrame();
       if (S.draft.f == null) renderChip();
     }
   }
@@ -538,6 +542,7 @@ async function openReview(id, epoch) {
     if (h > ah) { h = ah; w = ah * ar; }
     frame.style.width = Math.round(w) + 'px'; frame.style.height = Math.round(h) + 'px';
     overlay.resize(Math.round(w), Math.round(h));
+    capEditor?.onLayout();
   }
   const ro = new ResizeObserver(() => layout());
   ro.observe(stage);
@@ -1040,6 +1045,7 @@ async function openReview(id, epoch) {
   async function canLeave() {
     if (S.versionUploading || S.uploading) { toast('Wait for the upload to finish.'); return false; }
     if (draftDirty() && !confirm('You have an unposted comment. Discard it and continue?')) return false;
+    if (capEditor?.dirty() && !S.capSaved && !confirm('You have unsaved caption changes. Discard them and continue?')) return false;
     if (!await flush()) { toast('Your review could not be saved. Try again before switching versions.', true); return false; }
     return !S.dead;
   }
@@ -1256,6 +1262,7 @@ async function openReview(id, epoch) {
   // ---------- keyboard ----------
   const onKey = (e) => {
     if (document.querySelector('.modal-back')) return;
+    if (capEditor?.onKey(e)) return;
     const t = e.target;
     const typing = t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable;
     if (typing) { if (e.key === 'Escape') t.blur(); return; }
@@ -1289,12 +1296,13 @@ async function openReview(id, epoch) {
   document.addEventListener('keydown', onKey);
   const onUnload = (e) => {
     if (S.dirty) flush();
-    if (S.dirty || S.saving || S.versionUploading || S.uploading || draftDirty()) { e.preventDefault(); e.returnValue = ''; }
+    if (S.dirty || S.saving || S.versionUploading || S.uploading || draftDirty() || capEditor?.dirty()) { e.preventDefault(); e.returnValue = ''; }
   };
   window.addEventListener('beforeunload', onUnload);
 
   cleanup = () => {
     S.dead = true;
+    capEditor?.destroy();
     clearTimeout(jobTimer); jobEvents?.close(); cancelAnimationFrame(pointerFrame); dictation.destroy(); if (video.destroy) video.destroy();
     flush();
     ro.disconnect();
@@ -1304,6 +1312,26 @@ async function openReview(id, epoch) {
     window.removeEventListener('dragover', stopDrop); window.removeEventListener('drop', stopDrop);
     video.pause(); video.removeAttribute('src'); video.load();
   };
+
+  // ---------- captions tab ----------
+  const notesParts = () => ['#list', '#composer', '.send-bar', '#filters', '#count', '#agentStrip'].map((q) => $(q)).filter(Boolean);
+  async function setTab(tab) {
+    $('#panelTabs')?.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+    try { sessionStorage.setItem('vm-panel-tab', tab); } catch { /* storage blocked */ }
+    if (tab === 'captions') {
+      if (!capEditor) capEditor = createCaptionEditor({ id, media: video, api, toast, esc, icon, mod: MOD,
+        panelHost: $('#panel'), frame, trackHost: $('.deck'), fps: () => S.fps, duration: () => S.dur, curFrame, gotoFrame,
+        playing: () => S.playing, compWidth: () => video.videoWidth || S.vw,
+        onSaved: (v) => { S.capSaved = true; location.hash = `#/p/${v.id}`; } });
+      notesParts().forEach((el) => el.classList.add('cap-hide'));
+      await capEditor.open();
+    } else {
+      capEditor?.close();
+      notesParts().forEach((el) => el.classList.remove('cap-hide'));
+    }
+  }
+  $('#panelTabs')?.addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) setTab(b.dataset.tab); });
+  if (p.source) { let t = 'notes'; try { t = sessionStorage.getItem('vm-panel-tab') || 'notes'; } catch { /* storage blocked */ } if (t === 'captions') setTab('captions'); }
 
   renderList(); renderComposer(); layout();
 }

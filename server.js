@@ -8,6 +8,7 @@ const { spawn, spawnSync } = require('child_process');
 const { pipeline } = require('stream');
 const { createLibrary, writeJson, fail } = require('./library');
 const { createSourceProjects, inside } = require('./source-projects');
+const { createCaptions } = require('./captions');
 const { createSettings } = require('./settings');
 const { createAgent } = require('./agent');
 const { createClaudeSessions } = require('./claude-session');
@@ -27,6 +28,7 @@ const library = createLibrary(PROJECTS_DIR);
 const previewWarnings = new Map();
 const START_PORT = Number(process.env.PORT) || 4747;
 const sources = createSourceProjects({ dataDir: DATA_DIR, appDir: ROOT, library });
+const captions = createCaptions({ dataDir: DATA_DIR, library, sources });
 const settings = createSettings(DATA_DIR);
 const agent = createAgent({ dataDir: DATA_DIR, appDir: ROOT, library, sources, settings, getBaseUrl: () => `http://localhost:${server.address().port}` });
 const frames = createFrameGrabber({ getBaseUrl: () => `http://localhost:${server.address().port}` });
@@ -335,6 +337,8 @@ const server = http.createServer(async (req, res) => {
 
       if (p === '/api/info') return send(res, 200, { app: 'vibemotion', version: '0.2.0', ffmpeg: HAS_FFMPEG, ffprobe: HAS_FFPROBE, reviewsDir: REVIEWS_DIR });
       if (p === '/api/projects' && req.method === 'GET') return send(res, 200, await listProjects());
+      if (p === '/api/caption-templates' && req.method === 'GET') return send(res, 200, await captions.readTemplates());
+      if (p === '/api/caption-templates' && req.method === 'PUT') return send(res, 200, await captions.saveTemplates(JSON.parse((await readBody(req, 4 * 1024 * 1024)).toString('utf8'))));
 
       if (p === '/api/projects' && req.method === 'POST') return send(res, 200, await uploadVersion(req));
 
@@ -357,6 +361,11 @@ const server = http.createServer(async (req, res) => {
           return send(res, 200, Buffer.from(await frames.grab(meta, f)), 'image/jpeg');
         }
         if (parts[3] === 'preview-warnings' && req.method === 'GET') return send(res, 200, { missing: [...(previewWarnings.get(id) || [])] });
+        if (parts[3] === 'captions' && req.method === 'GET') return send(res, 200, await captions.read(id));
+        if (parts[3] === 'captions' && req.method === 'PUT') {
+          if ((await agent.list(id)).some((j) => j.status === 'running')) throw fail('Wait for the current job to finish.', 409);
+          return send(res, 200, await captions.save(id, JSON.parse((await readBody(req, 16 * 1024 * 1024)).toString('utf8'))));
+        }
         if (parts[3] === 'source-file' && req.method === 'GET') return send(res, 200, await sources.readSourceFile(id, url.searchParams.get('path')));
         if (parts[3] === 'source-edits' && req.method === 'POST') {
           if ((await agent.list(id)).some((j) => j.status === 'running')) throw fail('Wait for the current job to finish.', 409);

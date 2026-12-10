@@ -22,6 +22,8 @@ async function main() {
   const Preview = () => {
     const ref = useRef<PlayerRef>(null);
     const [rate, setRate] = useState(1), [loop, setLoop] = useState(false);
+    // Live caption edits from the Captions tab: passed to the composition as the `captions` input prop (no rebuild).
+    const [live, setLive] = useState<Record<string, unknown>>({});
     useEffect(() => {
       const player = ref.current!;
       let scrubbing = false, muted = false, seeking = false;
@@ -40,6 +42,11 @@ async function main() {
         if (command === 'volume') player.setVolume(value);
         if (command === 'muted') { muted = value; muted || scrubbing ? player.mute() : player.unmute(); }
         if (command === 'scrubbing') { scrubbing = value; muted || scrubbing ? player.mute() : player.unmute(); }
+        if (command === 'captions') setLive(value ? { captions: value } : {});
+        // Caption ink boxes in composition pixels, measured by the project's CaptionLayer after React has painted.
+        if (command === 'ink') requestAnimationFrame(() => requestAnimationFrame(() => {
+          const ink = (window as any).__capInk; send({ type: 'vm:ink', requestId: event.data.requestId, frame: player.getCurrentFrame(), ink: typeof ink === 'function' ? ink() : null });
+        }));
       };
       window.addEventListener('message', receive);
       player.addEventListener('frameupdate', state);
@@ -55,7 +62,7 @@ async function main() {
       })();
       return () => { seeker.destroy(); window.removeEventListener('message', receive); player.removeEventListener('frameupdate', state); };
     }, []);
-    return <Player ref={ref} component={composition.component} inputProps={composition.props} durationInFrames={composition.durationInFrames}
+    return <Player ref={ref} component={composition.component} inputProps={{ ...composition.props, ...live }} durationInFrames={composition.durationInFrames}
       compositionWidth={composition.width} compositionHeight={composition.height} fps={composition.fps} playbackRate={rate} loop={loop}
       style={{ width: '100%', height: '100%' }} initialVolume={1} controls={false} clickToPlay={false} doubleClickToFullscreen={false}
       spaceKeyToPlayOrPause={false} defaultPremountInSeconds={1} acknowledgeRemotionLicense />;
