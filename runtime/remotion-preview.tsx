@@ -45,7 +45,7 @@ async function main() {
         if (command === 'captions') setLive(value ? { captions: value } : {});
         // Caption ink boxes in composition pixels, measured by the project's CaptionLayer after React has painted.
         if (command === 'ink') requestAnimationFrame(() => requestAnimationFrame(() => {
-          const ink = (window as any).__capInk; send({ type: 'vm:ink', requestId: event.data.requestId, frame: player.getCurrentFrame(), ink: typeof ink === 'function' ? ink() : null });
+          const ink = (window as any).__capInk; send({ type: 'vm:ink', requestId: event.data.requestId, frame: player.getCurrentFrame(), ink: typeof ink === 'function' ? ink({cols: false}) : null }); // boxes only: the per-letter scan is for QC
         }));
       };
       window.addEventListener('message', receive);
