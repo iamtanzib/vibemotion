@@ -28,6 +28,13 @@ function createSettings(dataDir) {
     await writeJson(file, next); await fs.chmod(file, 0o600);
     return publicState();
   }
+  async function locations() {
+    const s = await stored();
+    return { libraryDir: s.libraryDir || '', rendersDir: s.rendersDir || '', cacheDir: s.cacheDir || '' };
+  }
+  async function saveLocations({ libraryDir, rendersDir, cacheDir }) {
+    await writeJson(file, { ...await stored(), libraryDir, rendersDir, cacheDir }); await fs.chmod(file, 0o600);
+  }
   async function transcribe(buffer, contentType, requestedProvider) {
     const s = await read(), provider = requestedProvider || s.provider;
     if (!['groq', 'openai'].includes(provider)) throw fail('Unknown transcription provider.');
@@ -46,6 +53,6 @@ function createSettings(dataDir) {
     if (!result.ok) throw fail(body.error?.message || 'Transcription failed.', result.status === 429 ? 429 : 502);
     return { text: body.text || '', provider };
   }
-  return { read, save, publicState, transcribe };
+  return { read, save, publicState, transcribe, locations, saveLocations };
 }
 module.exports = { createSettings };

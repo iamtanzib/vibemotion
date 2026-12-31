@@ -136,7 +136,7 @@ export async function buildExport({ project, comments, fps, src, vw, vh, onProgr
       exportedAt: new Date().toISOString(),
       project: { name: project.projectName || project.name, id: project.id, projectId: project.projectId || project.id },
       version: { id: project.id, number: project.versionNumber || 1, filename: project.name },
-      video: { width: vw, height: vh, fps, duration: +duration.toFixed(3), frames: total, file: project.source ? null : `projects/${project.id}/${project.video.source}` },
+      video: { width: vw, height: vh, fps, duration: +duration.toFixed(3), frames: total, file: project.source ? null : project.videoPath || `projects/${project.id}/${project.video.source}` },
       source: project.source ? { engine: project.source.engine, folder: project.source.sourceRoot, entry: project.source.entry, composition: project.source.compositionId || null } : null,
       notes: 'Coordinates are video pixels, origin top-left. Frames are 0-based. priority null = normal.',
       comments: entries.map(({ c, n, f, frameFile, sketchFile, refs }) => ({
@@ -158,7 +158,7 @@ export async function buildExport({ project, comments, fps, src, vw, vh, onProgr
     L.push(`Version: V${project.versionNumber || 1} · ${project.name} (version ID: ${project.id})`);
     L.push(`Exported ${new Date().toLocaleString()} · ${vw}x${vh} · ${fps} fps · ${duration.toFixed(2)}s (${total} frames)`);
     if (project.source) L.push(`Source code: ${project.source.sourceRoot} (${project.source.engine}, entry ${project.source.entry}${project.source.compositionId ? `, composition ${project.source.compositionId}` : ''})`);
-    else L.push(`Source video: projects/${project.id}/${project.video.source}`);
+    else L.push(`Source video: ${project.videoPath || `projects/${project.id}/${project.video.source}`}`);
     if (frameWarning) L.push(`Note: frame images could not be captured (${frameWarning}). Marks are described in text.`);
     L.push(`Summary: ${fixes.length} fix${fixes.length === 1 ? '' : 'es'} (${must} must fix, ${nice} nice to have, ${fixes.length - must - nice} normal), ${keeps.length} keep.`);
     L.push('', 'Read this file first; review.json is the same data for tools. Coordinates are video pixels, origin top-left. Frames are 0-based.',

@@ -2,9 +2,12 @@
 // Every <Video>/<OffthreadVideo> mounts a fresh <video>, which is empty (black) until its first frame decodes.
 // A canvas under it keeps showing the last decoded frame of the same file until the new frame is there.
 // (Ported from Cutroom's remotion-video-hold.jsx.)
-// (Early mounting of upcoming sequences is set on the Player: defaultPremountInSeconds in remotion-preview.tsx.)
+// Early mounting of upcoming sequences is set on the Player (defaultPremountInSeconds in remotion-preview.tsx), but Remotion
+// skips it for layout="none". Clips cut with such sequences opened a new video at every cut, so footage froze there:
+// Sequence below mounts those a second early too.
 import React, { useLayoutEffect, useRef } from 'react';
-import { OffthreadVideo as RealOffthread, Video as RealVideo, Html5Video as RealHtml5 } from 'vibemotion-real-remotion';
+import { OffthreadVideo as RealOffthread, Video as RealVideo, Html5Video as RealHtml5, Html5Audio as RealAudio, Img as RealImg, Sequence as RealSequence, Freeze, useCurrentFrame, useVideoConfig } from 'vibemotion-real-remotion';
+import { useFootage } from './remotion-footage.jsx';
 
 export * from 'vibemotion-real-remotion';
 
@@ -38,8 +41,8 @@ function paint(hold, v) {
 }
 
 function held(Real) {
-  const Held = React.forwardRef(function HeldVideo(props, ref) {
-    const hold = useRef(null);
+  const Held = React.forwardRef(function HeldVideo(given, ref) {
+    const hold = useRef(null), props = useFootage('video', given);
     useLayoutEffect(() => {
       const c = hold.current, v = c?.nextElementSibling;
       if (!v || v.tagName !== 'VIDEO') return undefined;
@@ -49,6 +52,7 @@ function held(Real) {
       paint(c, v);
       return () => { keep(v); on.forEach((e) => v.removeEventListener(e, got)); off.forEach((e) => v.removeEventListener(e, lost)); };
     }, []);
+    if (!props) return null;
     return React.createElement(React.Fragment, null,
       React.createElement('canvas', { ref: hold, 'data-vm-hold': '', style: { display: 'none' } }),
       React.createElement(Real, { ...props, ref }));
@@ -60,4 +64,36 @@ function held(Real) {
 export const OffthreadVideo = held(RealOffthread);
 export const Video = held(RealVideo);
 export const Html5Video = held(RealHtml5);
+const kept = (Real, kind) => React.forwardRef(function Kept(given, ref) {
+  const props = useFootage(kind, given);
+  return props && React.createElement(Real, { ...props, ref });
+});
+export const Html5Audio = kept(RealAudio, 'audio');
+export const Audio = Html5Audio;
+export const Img = kept(RealImg, 'image');
 
+
+// True when the nearest page element is HTML. Inside an <svg> or a 3D canvas the wrapper below would break the picture.
+// Decided from the element's name, because the page element itself does not exist yet during the first render.
+function insideHtml(fiber) {
+  for (let f = fiber?.return; f; f = f.return) {
+    if (f.tag === 5) return !(document.createElement(f.type) instanceof HTMLUnknownElement);
+    if (f.tag === 3 || f.tag === 4) return f.stateNode?.containerInfo instanceof HTMLElement;
+  }
+  return false;
+}
+// The answer is kept: changing the wrapper later would mount everything inside again, and a sound mounted twice goes silent.
+class Place extends React.Component { render() { this.html ??= insideHtml(this._reactInternals); return this.props.children(this.html); } }
+
+const HIDDEN = { position: 'absolute', inset: 0, opacity: 0, pointerEvents: 'none' }, NO_BOX = { display: 'contents' };
+const EarlySequence = React.forwardRef(function EarlySequence(props, ref) {
+  const frame = useCurrentFrame(), { fps } = useVideoConfig(), from = props.from || 0;
+  const early = frame < from && frame >= from - fps;
+  // The same elements stay mounted when the sequence starts, so its video is already on its first frame.
+  return <Place>{(html) => (html
+    ? <div data-vm-early="" style={early ? HIDDEN : NO_BOX}><Freeze frame={from} active={early} _remotionInternalIsPremounting={early}><RealSequence {...props} ref={ref} _remotionInternalIsPremounting={early} /></Freeze></div>
+    : <RealSequence {...props} ref={ref} />)}</Place>;
+});
+export const Sequence = React.forwardRef(function Sequence(props, ref) {
+  return props.layout === 'none' ? <EarlySequence {...props} ref={ref} /> : <RealSequence {...props} ref={ref} />;
+});

@@ -48,6 +48,37 @@ async function captureRevisionFrames({ baseUrl, version, notes, directory }) {
   } finally { await browser.close(); }
 }
 
+// A quiet headless page that shows one source version and seeks on request.
+async function openCapture({ baseUrl, version, maxSide }) {
+  const candidates = [process.env.VIBEMOTION_CHROME_PATH,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
+    path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Google/Chrome/Application/chrome.exe')].filter(Boolean);
+  const executablePath = candidates.find((file) => fs.existsSync(file));
+  if (!executablePath) throw Object.assign(new Error('Install Google Chrome to make frame images of code projects.'), { status: 409 });
+  const browser = await require('puppeteer-core').launch({ executablePath, headless: true });
+  try {
+    const page = await browser.newPage(), channel = randomUUID();
+    const width = version.video.width || 1920, height = version.video.height || 1080, scale = Math.min(1, maxSide / Math.max(width, height));
+    await page.setViewport({ width: Math.round(width * scale), height: Math.round(height * scale) });
+    await page.evaluateOnNewDocument((key) => {
+      window.addEventListener('message', (e) => {
+        if (e.data?.channel !== key) return;
+        if (e.data.type === 'vm:ready') { window.__vmReady = { duration: e.data.duration, fps: e.data.fps }; window.postMessage({ channel: key, command: 'muted', value: true }, location.origin); }
+        if (e.data.type === 'vm:seeked') window.__vmSeeked = e.data.requestId;
+      });
+    }, channel);
+    await page.goto(`${baseUrl}/capture/${version.id}/?channel=${channel}`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    await page.waitForFunction(() => window.__vmReady, { timeout: 45000 });
+    return { browser, page, channel, versionId: version.id, request: 0, ...await page.evaluate(() => window.__vmReady) };
+  } catch (e) { await browser.close().catch(() => {}); throw e; }
+}
+async function seekCapture(session, time) {
+  const requestId = ++session.request;
+  await session.page.evaluate((key, value, id) => { window.postMessage({ channel: key, command: 'seek', value, requestId: id }, location.origin); }, session.channel, time, requestId);
+  await session.page.waitForFunction((id) => window.__vmSeeked === id, { timeout: 15000 }, requestId);
+  await session.page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
 
 // Single frames of a source version for review exports: one headless page per version, reused across an export and
 // closed after a minute idle. Returns JPEG bytes of the composition at that frame (no marks; the app draws those).
@@ -57,37 +88,14 @@ function createFrameGrabber({ getBaseUrl, idleMs = 60000 }) {
   async function open(version) {
     if (session?.versionId === version.id) return session;
     await close();
-    const candidates = [process.env.VIBEMOTION_CHROME_PATH,
-      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-      '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
-      path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Google/Chrome/Application/chrome.exe')].filter(Boolean);
-    const executablePath = candidates.find((file) => fs.existsSync(file));
-    if (!executablePath) throw Object.assign(new Error('Install Google Chrome to include frame images in exports.'), { status: 409 });
-    const browser = await require('puppeteer-core').launch({ executablePath, headless: true });
-    try {
-      const page = await browser.newPage(), channel = randomUUID();
-      const scale = Math.min(1, 1280 / Math.max(version.video.width || 1920, version.video.height || 1080));
-      await page.setViewport({ width: Math.round((version.video.width || 1920) * scale), height: Math.round((version.video.height || 1080) * scale) });
-      await page.evaluateOnNewDocument((key) => {
-        window.addEventListener('message', (e) => {
-          if (e.data?.channel !== key) return;
-          if (e.data.type === 'vm:ready') { window.__vmReady = true; window.postMessage({ channel: key, command: 'muted', value: true }, location.origin); }
-          if (e.data.type === 'vm:seeked') window.__vmSeeked = e.data.requestId;
-        });
-      }, channel);
-      await page.goto(`${getBaseUrl()}/capture/${version.id}/?channel=${channel}`, { waitUntil: 'domcontentloaded', timeout: 30000 });
-      await page.waitForFunction(() => window.__vmReady, { timeout: 45000 });
-      session = { browser, page, channel, versionId: version.id, request: 0 };
-      return session;
-    } catch (e) { await browser.close().catch(() => {}); throw e; }
+    session = await openCapture({ baseUrl: getBaseUrl(), version, maxSide: 1280 });
+    return session;
   }
   function grab(version, frame) {
     const job = queue.then(async () => {
       clearTimeout(idle);
-      const s = await open(version), requestId = ++s.request;
-      await s.page.evaluate((key, time, id) => { window.postMessage({ channel: key, command: 'seek', value: time, requestId: id }, location.origin); }, s.channel, frame / (version.video.fps || 30), requestId);
-      await s.page.waitForFunction((id) => window.__vmSeeked === id, { timeout: 15000 }, requestId);
-      await s.page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const s = await open(version);
+      await seekCapture(s, frame / (version.video.fps || 30));
       return s.page.screenshot({ type: 'jpeg', quality: 85 });
     });
     queue = job.catch(() => close()).finally(() => { clearTimeout(idle); idle = setTimeout(close, idleMs); idle.unref?.(); });

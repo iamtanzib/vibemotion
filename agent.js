@@ -4,6 +4,8 @@ const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { randomUUID } = require('crypto');
 const { writeJson, fail } = require('./library');
+const { isMacExtra } = require('./source-projects');
+const { saveRender } = require('./outputs');
 const { captureRevisionFrames } = require('./preview-capture');
 const { renderBudget } = require('./render-budget');
 const { EventEmitter } = require('events');
@@ -33,8 +35,8 @@ function parseProgress(line, engine) {
   return null;
 }
 
-function createAgent({ dataDir, appDir, library, sources, settings, getBaseUrl, spawnProcess = spawn }) {
-  const jobsDir = path.join(dataDir, 'jobs');
+function createAgent({ appDir, library, sources, settings, getBaseUrl, spawnProcess = spawn }) {
+  const { storage } = library;
   const active = new Map();
   const events = new EventEmitter(); events.setMaxListeners(100); // live job updates for the review page (server-sent events)
   const live = new Map(); // job id -> latest in-memory state of a running job (progress lands here many times a second)
@@ -49,14 +51,14 @@ function createAgent({ dataDir, appDir, library, sources, settings, getBaseUrl, 
   let timer, working = false;
   const readJob = async (id) => {
     if (!/^[\w-]{6,64}$/.test(id)) throw fail('Invalid job ID.');
-    return JSON.parse(await fsp.readFile(path.join(jobsDir, id + '.json'), 'utf8').catch(() => { throw fail('Job not found.', 404); }));
+    return JSON.parse(await fsp.readFile(path.join(storage.jobs, id + '.json'), 'utf8').catch(() => { throw fail('Job not found.', 404); }));
   };
-  const saveJob = async (job) => { await fsp.mkdir(jobsDir, { recursive: true }); job.updatedAt = Date.now(); await writeJson(path.join(jobsDir, job.id + '.json'), job); events.emit('job', job); };
+  const saveJob = async (job) => { storage.checkWrite(); await fsp.mkdir(storage.jobs, { recursive: true }); job.updatedAt = Date.now(); await writeJson(path.join(storage.jobs, job.id + '.json'), job); events.emit('job', job); };
   // Progress updates go to listeners at once and to disk at most once a second.
   let progressSave = 0;
   const pushProgress = (job) => {
     job.updatedAt = Date.now(); live.set(job.id, job); events.emit('job', job);
-    if (Date.now() - progressSave > 1000) { progressSave = Date.now(); writeJson(path.join(jobsDir, job.id + '.json'), job).catch(() => {}); }
+    if (Date.now() - progressSave > 1000) { progressSave = Date.now(); writeJson(path.join(storage.jobs, job.id + '.json'), job).catch(() => {}); }
   };
   async function status() {
     return new Promise((resolve) => {
@@ -76,22 +78,22 @@ function createAgent({ dataDir, appDir, library, sources, settings, getBaseUrl, 
   }
   async function list(id) {
     const project = library.groupFor(await library.read(), id);
-    await fsp.mkdir(jobsDir, { recursive: true });
+    storage.check(); await fsp.mkdir(storage.jobs, { recursive: true });
     const result = [];
-    for (const name of await fsp.readdir(jobsDir)) if (name.endsWith('.json')) {
-      const job = JSON.parse(await fsp.readFile(path.join(jobsDir, name), 'utf8'));
+    for (const name of await fsp.readdir(storage.jobs)) if (name.endsWith('.json') && !isMacExtra(name)) {
+      const job = JSON.parse(await fsp.readFile(path.join(storage.jobs, name), 'utf8'));
       if (job.projectId === project.id) result.push(live.get(job.id) || job);
     }
     return result.sort((a, b) => b.createdAt - a.createdAt);
   }
   async function context(id, comments) {
-    const meta = library.detail(await library.read(), id);
+    const meta = library.detail(await library.read(), id), dir = await library.dirOf(id);
     if (!meta.source) throw fail('Link a Remotion or HyperFrames source folder to apply code revisions.', 409);
     return { project: meta.projectName, engine: meta.source.engine, versionId: id, versionNumber: meta.versionNumber,
       previewOnly: true, coordinates: 'Frames are zero-based. Drawing points are normalized 0..1 relative to the source canvas.', canvas: { width: meta.video.width, height: meta.video.height }, sceneContext: await sources.sceneContext(id, comments[0]?.f || 0),
       revisions: comments.map((c) => ({ id: c.id, frame: c.f, frameOut: c.fOut, seconds: c.f / meta.video.fps,
         text: c.text, tag: c.tag, priority: c.priority, shapes: c.shapes, sketch: c.sketch,
-        references: (c.refs || []).map((ref) => path.join(dataDir, 'projects', id, 'assets', path.basename(ref))) })),
+        references: (c.refs || []).map((ref) => path.join(dir, 'assets', path.basename(ref))) })),
       keep: meta.comments.filter((c) => c.kind === 'keep').map((c) => ({ frame: c.f, text: c.text })) };
   }
   async function enqueue(id, input) {
@@ -135,8 +137,8 @@ function createAgent({ dataDir, appDir, library, sources, settings, getBaseUrl, 
     working = true;
     let job;
     try {
-      await fsp.mkdir(jobsDir, { recursive: true });
-      const jobs = await Promise.all((await fsp.readdir(jobsDir)).filter((f) => f.endsWith('.json')).map(async (f) => JSON.parse(await fsp.readFile(path.join(jobsDir, f), 'utf8'))));
+      storage.check(); await fsp.mkdir(storage.jobs, { recursive: true });
+      const jobs = await Promise.all((await fsp.readdir(storage.jobs)).filter((f) => f.endsWith('.json') && !isMacExtra(f)).map(async (f) => JSON.parse(await fsp.readFile(path.join(storage.jobs, f), 'utf8'))));
       job = jobs.filter((j) => j.status === 'queued').sort((a, b) => a.createdAt - b.createdAt)[0];
       if (!job) return;
       if (job.type === 'revision' && !(await status()).loggedIn) { job.status = 'needs_connection'; job.message = 'Sign in to Claude Code in Connections, then retry this revision.'; await saveJob(job); return; }
@@ -151,9 +153,14 @@ function createAgent({ dataDir, appDir, library, sources, settings, getBaseUrl, 
         destination = path.join(agentDir, 'workspace');
         await fsp.mkdir(agentDir, { recursive: true });
         if (fs.existsSync(destination)) {
-          const archived = path.join(agentDir, 'history', String(Date.now()));
-          await fsp.mkdir(path.dirname(archived), { recursive: true }); await fsp.rename(destination, archived);
-          try { const last = JSON.parse(await fsp.readFile(path.join(agentDir, 'last-job.json'), 'utf8')); const previous = await readJob(last.id); previous.workspace = archived; await saveJob(previous); } catch {}
+          const previous = await fsp.readFile(path.join(agentDir, 'last-job.json'), 'utf8').then((t) => readJob(JSON.parse(t).id)).catch(() => null);
+          // The code of a completed revision is already saved as a version. Only unfinished work is worth keeping.
+          if (previous?.status === 'completed') await fsp.rm(destination, { recursive: true, force: true });
+          else {
+            const archived = path.join(agentDir, 'history', String(Date.now()));
+            await fsp.mkdir(path.dirname(archived), { recursive: true }); await fsp.rename(destination, archived);
+            if (previous) { previous.workspace = archived; await saveJob(previous); }
+          }
         }
         await writeJson(path.join(agentDir, 'last-job.json'), { id: job.id });
       }
@@ -166,7 +173,7 @@ function createAgent({ dataDir, appDir, library, sources, settings, getBaseUrl, 
         for (const note of packet.revisions) {
           const refs = [];
           for (let i = 0; i < (note.references || []).length; i++) {
-            const source = note.references[i], target = path.join(contextDir, `ref-${note.id.replace(/[^a-z0-9-]/gi, '')}-${i}` + path.extname(source));
+            const source = path.join(await library.dirOf(job.baseVersionId), 'assets', path.basename(note.references[i])), target = path.join(contextDir, `ref-${note.id.replace(/[^a-z0-9-]/gi, '')}-${i}` + path.extname(source));
             await fsp.copyFile(source, target); refs.push(target);
           }
           note.references = refs;
@@ -194,7 +201,8 @@ function createAgent({ dataDir, appDir, library, sources, settings, getBaseUrl, 
         job.usage = reply.usage || null; job.estimatedApiCost = reply.total_cost_usd ?? null;
         if (reply.session_id) await writeJson(sessionFile, { id: reply.session_id });
       } else {
-        const output = path.join(dataDir, 'projects', base.id, 'final.mp4');
+        // Rendered in the cache, then moved into place: the video may be moved or renamed while this runs.
+        const output = path.join(storage.cache, 'jobs', job.id, `attempt-${job.attempt}`, 'final.mp4');
         // Smart render: parallelism follows what this Mac can spare right now; quality settings stay the project's own.
         const budget = renderBudget({ width: base.video?.width, height: base.video?.height });
         job.budget = budget; job.progress = 0; job.startedAt = Date.now(); job.stage = 'Preparing';
@@ -223,6 +231,8 @@ function createAgent({ dataDir, appDir, library, sources, settings, getBaseUrl, 
           await execute(cmd, args, workspace, job, { onLine, timeoutMs: renderTimeout, env: { HYPERFRAMES_NO_UPDATE_CHECK: '1', FORCE_COLOR: '0' } });
         }
         if (!(await fsp.stat(output)).size) throw new Error('The render output is empty.');
+        job.file = await saveRender({ library, id: base.id, file: output });
+        await fsp.rm(path.dirname(output), { recursive: true, force: true }).catch(() => {}); delete job.workspace; // the video is saved; a failed render keeps its work copy
         job.progress = 1; job.stage = 'Done'; delete job.etaMs; job.renderMs = Date.now() - job.startedAt;
         job.output = `/media/${base.id}/final.mp4`; job.summary = 'Final video rendered.'; job.message = `Rendered in ${formatDuration(job.renderMs)} with ${budget.concurrency} parallel renderers.`;
       }
@@ -237,15 +247,15 @@ function createAgent({ dataDir, appDir, library, sources, settings, getBaseUrl, 
     const jobs = await list(id);
     if (jobs.some((j) => ['queued', 'running'].includes(j.status))) throw fail('Wait for the current revision or render to finish.', 409);
     const job = { id: randomUUID(), type: 'render', status: 'queued', projectId: meta.projectId, baseVersionId: id, createdAt: Date.now() };
-    await library.exclusive(async () => { const data = await library.read(), current = data.versions.get(id); current.finalizedAt = Date.now(); await writeJson(path.join(dataDir, 'projects', id, 'project.json'), current); });
+    await library.exclusive(async () => { const data = await library.read(), current = data.versions.get(id); current.finalizedAt = Date.now(); await writeJson(path.join(await library.dirOf(id), 'project.json'), current); });
     await saveJob(job); schedule(); return job;
   }
   async function retry(id) { const job = await readJob(id); if (!['failed', 'needs_connection', 'interrupted'].includes(job.status)) throw fail('This job cannot be retried.'); job.status = 'queued'; delete job.message; await saveJob(job); schedule(); return job; }
   async function cancel(id) { const job = await readJob(id); if (!['queued', 'running', 'needs_connection'].includes(job.status)) throw fail('This job is already finished.'); job.status = 'cancelled'; const running = live.get(id); if (running) running.status = 'cancelled'; await saveJob(job); stopProcess(active.get(id)); return job; }
   async function recover() {
-    await fsp.mkdir(jobsDir, { recursive: true });
-    for (const name of await fsp.readdir(jobsDir)) if (name.endsWith('.json')) {
-      const job = JSON.parse(await fsp.readFile(path.join(jobsDir, name), 'utf8'));
+    storage.check(); await fsp.mkdir(storage.jobs, { recursive: true });
+    for (const name of await fsp.readdir(storage.jobs)) if (name.endsWith('.json') && !isMacExtra(name)) {
+      const job = JSON.parse(await fsp.readFile(path.join(storage.jobs, name), 'utf8'));
       if (job.status === 'running') { job.status = 'interrupted'; job.message = 'The app stopped during this job. Retry when ready.'; await saveJob(job); }
     }
     schedule();

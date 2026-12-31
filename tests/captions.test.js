@@ -69,7 +69,7 @@ test('saving captions makes a new version and writes back only an unchanged proj
 test('caption templates keep only well-formed entries', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vibemotion-tpl-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
-  const captions = createCaptions({ dataDir: dir, library: null, sources: null });
+  const captions = createCaptions({ library: { storage: require('../storage').createStorage(dir) }, sources: null });
   assert.deepEqual(await captions.readTemplates(), []);
   const kept = await captions.saveTemplates([{ name: 'Mine', slots: [{ role: 'hero', size: 150 }] }, { name: 'No hero', slots: [] }]);
   assert.deepEqual(kept.map((x) => x.name), ['Mine']);

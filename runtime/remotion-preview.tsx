@@ -5,6 +5,7 @@ import { getBrowserComposition } from '@remotion/browser-bundler/runtime';
 import { Player, PlayerRef } from '@remotion/player';
 import { createPreviewSeeker } from './preview-seek.js';
 import { warmPreview } from './preview-warm.js';
+import { footageOnPhone } from './remotion-footage.jsx';
 import 'vibemotion-project-entry';
 
 const config = (window as any).__VM;
@@ -12,13 +13,22 @@ const send = (message: object) => parent.postMessage({ ...message, channel: conf
 window.addEventListener('error', (event) => { if (!event.message?.startsWith('ResizeObserver loop')) send({ type: 'vm:error', message: event.message }); });
 window.addEventListener('unhandledrejection', (event) => send({ type: 'vm:error', message: String(event.reason?.message || event.reason) }));
 
+// A file from the app's page, or null when it cannot be had.
+const asked = new Map<number, (file: Blob | null) => void>();
+const ask = (url: string) => new Promise<Blob | null>((done) => { const requestId = asked.size + 1; asked.set(requestId, done); send({ type: 'vm:file', url, requestId }); });
+window.addEventListener('message', (event) => {
+  if (event.source === parent && event.origin === config.parentOrigin && event.data.channel === config.channel && event.data.command === 'file') asked.get(event.data.requestId)?.(event.data.value);
+});
+
 async function main() {
   const root = Internals.getRoot();
   if (!root) throw new Error('The entry file did not register a Remotion root.');
   const composition = await getBrowserComposition({ root, compositionId: config.compositionId, inputProps: {} });
   // Images and fonts are in the cache before the first frame is shown; footage keeps loading in the background.
   const base = config.sourceUrl.slice(0, config.sourceUrl.indexOf('/files/') + 7);
-  await warmPreview({ listUrl: base.replace(/files\/$/, 'assets.json'), fileBase: base });
+  const from = { listUrl: base.replace(/files\/$/, 'assets.json'), fileBase: base }, onPhone = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+  if (onPhone) await footageOnPhone({ ...from, composition, ask, loading: (total) => send({ type: 'vm:loading', total }) }).catch((e) => console.warn('The clip streams its footage:', e));
+  else await warmPreview(from);
   const Preview = () => {
     const ref = useRef<PlayerRef>(null);
     const [rate, setRate] = useState(1), [loop, setLoop] = useState(false);

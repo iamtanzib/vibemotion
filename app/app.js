@@ -1,77 +1,32 @@
 // VibeMotion — local review for motion graphics made with code.
 import { DrawSurface, buildToolbar, toolHotkey } from './draw.js';
 import { buildExport, fmtTime, renderSketch, sketchSize } from './export.js';
-import { LiveMedia } from './live-media.js';
+import { openPreview } from './live-media.js';
 import { openCompare } from './compare.js';
 import { openConnections, wireDictation, openSourceProject } from './connections.js';
 import { createCaptionEditor } from './captions.js';
+import { createColdOpenEditor } from './cold-open-editor.js';
+import { renderLibrary, STAGES, folderHash, store, fetchLibrary, rail, openSearch } from './library.js';
+import { groupPins } from './pins.js';
+import { NOTES, DRAFT, snapshot, changesSince, applyChanges, readKept, keep, keptIds } from './kept-notes.js';
+import { $, MOD, esc, icon, loader, toast, modal, menu, confirmBox, swap } from './ui.js';
 
-const $ = (s, el = document) => el.querySelector(s);
 const root = $('#root');
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-const TAGS = ['Timing', 'Motion', 'Text', 'Color', 'Layout', 'Audio', 'Cut', 'Other'];
 const FPS_OPTIONS = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60];
+const PHONE = matchMedia('(max-width: 560px)'); // the phone layout in style.css
 const VIDEO_EXT = /\.(mp4|mov|m4v|webm|mkv|avi)$/i;
-const MOD = /Mac/.test(navigator.userAgent) ? '⌘' : 'Ctrl';
-
-const P = {
-  play: 'M8 5v14l11-7z', pause: 'M7 5h4v14H7zM13 5h4v14h-4z',
-  prev: 'M6 5v14M18 6l-9 6 9 6z', next: 'M18 5v14M6 6l9 6-9 6z',
-  vol: 'M4 9v6h4l5 4V5L8 9H4zM16 9a4 4 0 010 6M18.5 6.5a8 8 0 010 11', mute: 'M4 9v6h4l5 4V5L8 9H4zM17 9l5 6M22 9l-5 6',
-  loop: 'M17 2l3 3-3 3M4 11V9a4 4 0 014-4h12M7 22l-3-3 3-3M20 13v2a4 4 0 01-4 4H4',
-  pen: 'M3 21l3.5-1 11-11-2.5-2.5-11 11L3 21zM15 5l2.5 2.5 1.5-1.5L16.5 3.5 15 5z',
-  sketch: 'M4 4h12l4 4v12H4zM16 4v4h4M8 15c2-3 4 1 6-2', image: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 8h.01',
-  edit: 'M4 20h4L19 9l-4-4L4 16v4z', trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
-  clock: 'M12 7v5l3 2M12 3a9 9 0 100 18 9 9 0 000-18z', back: 'M15 6l-6 6 6 6', upload: 'M12 16V4M7 9l5-5 5 5M4 20h16',
-  check: 'M5 12l5 5 9-10', fwd: 'M9 6l6 6-6 6', arrow: 'M5 12h14M13 6l6 6-6 6', compare: 'M3 5h8v14H3zM13 5h8v14h-8z', folder: 'M3 18V6a1 1 0 011-1h5l2 2h9a1 1 0 011 1v10a1 1 0 01-1 1H4a1 1 0 01-1-1z', gear: 'M12 9a3 3 0 100 6 3 3 0 000-6zM19 12h2M3 12h2M12 3v2M12 19v2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4L7 17M17 7l1.4-1.4', search: 'M11 4a7 7 0 100 14 7 7 0 000-14zM20 20l-3.5-3.5', more: 'M5 12h.01M12 12h.01M19 12h.01',
-  undo: 'M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 010 11H11', redo: 'M15 14l5-5-5-5M20 9H9.5a5.5 5.5 0 000 11H13',
-  mic: 'M12 3a3 3 0 00-3 3v6a3 3 0 006 0V6a3 3 0 00-3-3zM5 11a7 7 0 0014 0M12 18v3', send: 'M4 12l16-8-6 16-2-7-8-1z', export: 'M12 4v12M7 11l5 5 5-5M4 20h16', x: 'M6 6l12 12M18 6L6 18',
-};
 const fmtEta = (ms) => { const s = Math.max(1, Math.round(ms / 1000)); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s` : `${Math.floor(s / 3600)}h ${String(Math.floor(s / 60) % 60).padStart(2, '0')}m`; };
-const icon = (n, s = 18, fill = false) => `<svg viewBox="0 0 24 24" width="${s}" height="${s}" fill="${fill ? 'currentColor' : 'none'}" stroke="${fill ? 'none' : 'currentColor'}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${P[n]}"/></svg>`;
-
-function toast(msg, err = false) {
-  const t = document.createElement('div');
-  t.className = 'toast' + (err ? ' err' : ''); t.textContent = msg;
-  $('#toasts').appendChild(t);
-  setTimeout(() => t.remove(), err ? 5000 : 2600);
-}
 
 async function okJson(r) {
   if (!r.ok) { let m; try { m = (await r.json()).error; } catch { /* not json */ } throw new Error(m || `${r.status} ${r.statusText}`); }
   return r.json();
 }
-const api = (method, url, body) => fetch(url, {
-  method, body: body === undefined ? undefined : JSON.stringify(body),
+const api = (method, url, body, signal) => fetch(url, {
+  method, signal, body: body === undefined ? undefined : JSON.stringify(body),
   headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
 }).then(okJson);
-
-function modal(html, cls = '') {
-  const back = document.createElement('div');
-  back.className = 'modal-back';
-  back.innerHTML = `<div class="modal ${cls}" role="dialog" aria-modal="true" tabindex="-1">${html}</div>`;
-  document.body.appendChild(back);
-  const previousFocus = document.activeElement;
-  const locked = cls.includes('sketch') || cls.includes('uploading');
-  const close = () => { back.remove(); if (previousFocus?.isConnected) previousFocus.focus(); };
-  const dialog = back.querySelector('.modal');
-  dialog.setAttribute('aria-label', back.querySelector('.m-head')?.textContent.trim() || 'Dialog');
-  dialog.focus();
-  back.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !locked) { e.preventDefault(); e.stopPropagation(); close(); }
-    if (e.key === 'Tab') {
-      const items = [...dialog.querySelectorAll('button:not(:disabled), input:not(:disabled):not([hidden]), select:not(:disabled), textarea:not(:disabled), [href]')];
-      const first = items[0], last = items.at(-1);
-      if (!first) { e.preventDefault(); return; }
-      if (e.shiftKey && (document.activeElement === first || document.activeElement === dialog)) { e.preventDefault(); last.focus(); }
-      else if (!e.shiftKey && (document.activeElement === last || document.activeElement === dialog)) { e.preventDefault(); first.focus(); }
-    }
-  });
-  back.addEventListener('pointerdown', (e) => { if (e.target === back && !locked) close(); });
-  return { el: back, close };
-}
 
 function lightbox(src) {
   const m = modal(`<div class="m-body lightbox"><img src="${esc(src)}" alt=""></div><div class="m-foot"><div class="spacer"></div><button class="btn" data-close>Close</button></div>`);
@@ -81,11 +36,12 @@ function lightbox(src) {
 }
 
 // Shared upload transport for new projects and revisions.
-function uploadVideo(file, url, onProgress = () => {}) {
+function uploadVideo(file, url, onProgress = () => {}, place = []) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', url);
     xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name));
+    if (place.length) xhr.setRequestHeader('X-Place', encodeURIComponent(JSON.stringify(place)));
     xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(Math.round(e.loaded / e.total * 100)); };
     xhr.onload = () => {
       try {
@@ -104,7 +60,7 @@ const isVideo = (file) => file && (file.type.startsWith('video/') || VIDEO_EXT.t
 function openStacking(source, target, onDone) {
   const m = modal(`<div class="m-head">Stack versions</div><div class="m-body upload-body">
     <p>Add <strong>${esc(source.name)}</strong> as V${target.versionCount + 1}${source.versionCount > 1 ? ' and up' : ''} of <strong>${esc(target.name)}</strong>?</p>
-    <p class="muted">All ${source.versionCount} version${source.versionCount === 1 ? '' : 's'} and their reviews move into this project. The separate project card goes away. Existing exports are kept.</p>
+    <p class="muted">All ${source.versionCount} version${source.versionCount === 1 ? '' : 's'} and their reviews move into this project. The separate project card goes away. Exports and renders move with it.</p>
     <div class="form-error" role="alert"></div>
     </div><div class="m-foot"><button class="btn" data-cancel>Cancel</button><div class="spacer"></div><button class="btn primary" data-stack>Stack versions</button></div>`);
   m.el.querySelector('[data-cancel]').onclick = m.close;
@@ -118,223 +74,118 @@ function openStacking(source, target, onDone) {
   };
 }
 
-function openGrouping(projects, onDone) {
-  if (projects.length < 2) { toast('Upload at least two videos to group existing projects.'); return; }
-  const m = modal(`<div class="m-head">Group existing uploads</div>
-    <div class="m-body group-body">
-      <p class="muted">Bring revisions into one project. Every video's comments, drawings, and references stay with its version.</p>
-      <label class="field-label">Keep in project<select id="groupTarget">${projects.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>
-      <label class="field-label">Project name<input id="groupName" maxlength="120" value="${esc(projects[0].name)}"></label>
-      <div class="field-label">Add projects as versions</div>
-      <div class="group-list">${projects.map((p) => `<label class="group-option"><input type="checkbox" value="${p.id}" name="source"><span><strong>${esc(p.name)}</strong><small>${p.source ? esc(p.source.engine) + ' · Live · ' : ''}${p.versionCount} version${p.versionCount === 1 ? '' : 's'} · ${p.comments} comment${p.comments === 1 ? '' : 's'}</small></span></label>`).join('')}</div>
-      <p class="muted" id="groupHint">Versions will be ordered by original upload date. Existing exports are kept.</p>
-      <div class="form-error" id="groupError" role="alert"></div>
-    </div><div class="m-foot"><button class="btn" data-cancel>Cancel</button><div class="spacer"></div><button class="btn primary" id="groupSubmit" disabled>Group versions</button></div>`);
-  const target = m.el.querySelector('#groupTarget'), name = m.el.querySelector('#groupName');
-  const boxes = [...m.el.querySelectorAll('[name="source"]')], submit = m.el.querySelector('#groupSubmit');
-  let busy = false;
-  const sync = () => {
-    boxes.forEach((box) => { box.disabled = box.value === target.value; if (box.disabled) box.checked = false; box.closest('label').classList.toggle('unavailable', box.disabled); });
-    submit.disabled = busy || !name.value.trim() || !boxes.some((box) => box.checked);
-  };
-  target.onchange = () => { name.value = projects.find((p) => p.id === target.value).name; sync(); };
-  boxes.forEach((box) => { box.onchange = sync; }); name.oninput = sync;
-  m.el.querySelector('[data-cancel]').onclick = () => { if (!busy) m.close(); };
-  submit.onclick = async () => {
-    busy = true; sync(); submit.textContent = 'Grouping…';
-    try {
-      await api('POST', `/api/projects/${target.value}/versions/import`, { projectIds: boxes.filter((box) => box.checked).map((box) => box.value), name: name.value.trim() });
-      m.close(); toast('Versions grouped. All reviews preserved.'); onDone();
-    } catch (e) { m.el.querySelector('#groupError').textContent = e.message; }
-    finally { busy = false; submit.textContent = 'Group versions'; sync(); }
-  };
-  sync();
-}
-
 const services = { api, esc, modal, toast };
 
 // ---------------- Router ----------------
-let cleanup = null, routeEpoch = 0;
-function route() {
-  const epoch = ++routeEpoch;
-  if (cleanup) { try { cleanup(); } catch (e) { console.error(e); } cleanup = null; }
-  document.querySelectorAll('.modal-back').forEach((m) => m.remove());
-  const m = location.hash.match(/^#\/p\/([a-z0-9-]+)/i);
-  if (m) {
-    root.innerHTML = '<div class="route-loading"><div class="spinner"></div><span class="muted">Opening project…</span></div>';
-    openReview(m[1], epoch);
-  } else renderHome();
+let cleanup = null, routeEpoch = 0, shown = null; // shown: { depth, projectId } of the page on screen
+const thumbOf = (projectId) => {
+  const el = root.querySelector(`.vcard[data-id="${CSS.escape(projectId || '')}"] .vthumb`), r = el?.getBoundingClientRect();
+  return r && r.bottom > 0 && r.top < innerHeight ? el : null;
+};
+async function route() {
+  const epoch = ++routeEpoch, id = location.hash.match(/^#\/p\/([a-z0-9-]+)/i)?.[1];
+  document.body.classList.add('routing');
+  let p = null;
+  try {
+    // Data first, then the page: the old screen stays until the new one can be drawn whole.
+    [p] = await Promise.all([id && api('GET', `/api/projects/${id}`), store.loaded ? null : fetchLibrary(api).catch((e) => { if (id) throw e; })]);
+  } catch (e) {
+    if (epoch !== routeEpoch) return;
+    document.body.classList.remove('routing'); toast(e.message, true);
+    if (id && location.hash !== '#/') location.hash = '#/'; return;
+  }
+  if (epoch !== routeEpoch) return;
+  const depth = p ? 9 : location.hash.split('/').filter((s) => s && s !== '#').length;
+  const type = !shown ? 'first' : shown.depth === 9 && depth === 9 ? 'same' : depth === shown.depth ? 'same' : depth > shown.depth ? 'in' : 'out';
+  const from = p && shown?.depth < 9 ? thumbOf(p.projectId) : null, back = !p && shown?.depth === 9 ? shown.projectId : null;
+  if (from) from.style.viewTransitionName = 'stage'; // the thumbnail grows into the player
+  let target = null;
+  const draw = () => {
+    if (epoch !== routeEpoch) { if (from) from.style.viewTransitionName = ''; return; }
+    document.body.classList.remove('routing');
+    if (cleanup) { try { cleanup(); } catch (e) { console.error(e); } cleanup = null; }
+    document.querySelectorAll('.modal-back').forEach((m) => m.remove());
+    if (p) openReview(p); else cleanup = renderLibrary({ root, services, uploadVideo, isVideo, openStacking });
+    shown = { depth, projectId: p?.projectId };
+    if (back && (target = thumbOf(back))) target.style.viewTransitionName = 'stage';
+  };
+  if (type === 'first') { draw(); finishBoot(); return; }
+  await swap(draw, type);
+  if (target) target.style.viewTransitionName = '';
 }
 window.addEventListener('hashchange', route);
 
-// ---------------- Home ----------------
-function renderHome() {
-  document.title = 'Vibemotion Review';
-  root.innerHTML = `
-  <div class="home">
-    <header class="topbar"><span class="logo">${icon('play', 13, true)}</span><span class="brand">VibeMotion</span><div class="spacer"></div><button class="btn ghost" id="connectionsBtn">${icon('gear', 16)} Settings</button></header>
-    <main class="home-body">
-      <section class="hero">
-        <div><h1>Watch your code play.<br>Tell Claude what to change.</h1>
-        <p>Open a Remotion or HyperFrames folder. It plays instantly, no rendering. Pin notes to frames, send them to Claude, and only those parts of the code change. Have a rendered MP4 instead? Import it and review it the same way.</p></div>
-        <div class="hero-actions">
-          <button class="btn primary xl" id="linkSourceBtn">${icon('folder', 18)} Open project folder<small>Remotion or HyperFrames code</small></button>
-          <button class="btn xl" id="importVideoBtn">${icon('upload', 18)} Import video<small>MP4, MOV or WebM</small></button>
-        </div>
-      </section>
-      <div class="library-heading"><h2>Recent</h2><div class="spacer"></div><button class="btn ghost sm" id="groupBtn">Group uploads</button><label class="search">${icon('search', 15)}<input id="search" placeholder="Search projects" aria-label="Search projects"></label></div>
-      <div class="grid" id="grid"></div>
-      <div class="dropzone" id="drop" role="button" tabindex="0">
-        <span>Only have a rendered video? Drop an MP4, MOV or WebM anywhere on this page, or <u>choose a file</u>.</span>
-        <div class="progress hidden" id="prog"><div></div></div>
-        <span class="muted hidden" id="progText"></span>
-        <input type="file" id="file" accept="video/*,.mov,.mkv,.m4v" hidden>
-      </div>
-      <span class="hidden" id="info"></span>
-    </main>
-  </div>`;
-  const drop = $('#drop'), input = $('#file');
-  let busy = false, pollT = null, dead = false, projects = [];
-  $('#connectionsBtn').onclick = () => openConnections(services).catch((e) => toast(e.message, true));
-  $('#linkSourceBtn').onclick = () => openSourceProject(services);
-  $('#importVideoBtn').onclick = () => { if (!busy) input.click(); };
-  $('#groupBtn').onclick = () => openGrouping(projects, load);
-  drop.onclick = (e) => { if (e.target !== input && !busy) input.click(); };
-  input.onchange = () => { if (input.files[0]) chooseUpload(input.files[0]); input.value = ''; };
-  const over = (e) => { if (!e.dataTransfer.types.includes('Files')) return; e.preventDefault(); drop.classList.add('over'); };
-  const leave = () => drop.classList.remove('over');
-  const dropped = (e) => { if (!e.dataTransfer.types.includes('Files')) return; e.preventDefault(); leave(); const f = e.dataTransfer.files[0]; if (f) chooseUpload(f); };
-  window.addEventListener('dragover', over); window.addEventListener('dragleave', leave); window.addEventListener('drop', dropped);
-  cleanup = () => { dead = true; clearTimeout(pollT); window.removeEventListener('dragover', over); window.removeEventListener('dragleave', leave); window.removeEventListener('drop', dropped); };
-
-  
-
-  async function load() {
-    clearTimeout(pollT);
-    let list;
-    try { list = await api('GET', '/api/projects'); } catch (e) { toast('Server not reachable. Is the review server running?', true); return; }
-    if (dead) return;
-    projects = list;
-    const grid = $('#grid');
-    const q = ($('#search')?.value || '').trim().toLowerCase();
-    const shown = list.filter((p) => !q || p.name.toLowerCase().includes(q));
-    grid.innerHTML = shown.length ? shown.map((p) => `
-      <div class="card" data-id="${p.id}" draggable="true" role="button" tabindex="0" aria-label="${esc(p.name)}, ${p.versionCount} versions">
-        <div class="thumb ${p.source ? 'code' : ''}" style="${p.thumb ? `background-image:url('/media/${p.mediaId}/${p.thumb}?v=${p.updatedAt || 0}')` : ''}">${p.status === 'processing' ? '<div class="thumb-msg"><div class="spinner"></div>Preparing…</div>' : (p.thumb ? '' : p.source ? '<span class="code-mark">{ }</span>' : icon('play', 26))}
-          <span class="badge">${p.source ? 'V' + p.versionCount : 'MP4'}</span>
-          <button class="icon-btn del" data-del="${p.id}" title="Delete project" aria-label="Delete project">${icon('trash', 15)}</button>
-        </div>
-        <div class="meta"><div class="name" title="${esc(p.name)}">${esc(p.name)}</div>
-        <div class="sub">${p.source ? esc(p.source.engine) : 'Video file'} · ${p.comments} note${p.comments === 1 ? '' : 's'}${p.video && p.video.duration ? ` · ${fmtTime(p.video.duration).replace(/\.\d+$/, '')}` : ''}</div></div>
-      </div>`).join('') : '<div class="empty"><strong>No projects yet</strong><span>Click <b>Open project folder</b> for a Remotion or HyperFrames video, or <b>Import video</b> to review an MP4.</span></div>';
-    if ($('#search') && !$('#search').oninput) $('#search').oninput = () => load();
-    grid.onclick = async (e) => {
-      const del = e.target.closest('[data-del]');
-      if (del) {
-        e.stopPropagation();
-        const name = list.find((p) => p.id === del.dataset.del)?.name;
-        if (!confirm(`Delete "${name}" and all its versions and comments? Exports in the reviews folder are kept.`)) return;
-        try { await api('DELETE', `/api/projects/${del.dataset.del}`); load(); } catch (err) { toast(err.message, true); }
-        return;
-      }
-      const card = e.target.closest('.card');
-      if (card) location.hash = `#/p/${list.find((p) => p.id === card.dataset.id).latestVersionId}`;
-    };
-    const dragType = 'application/x-vibemotion-project';
-    grid.ondragstart = (e) => {
-      const card = e.target.closest('.card'); if (!card || busy) { e.preventDefault(); return; }
-      e.dataTransfer.setData(dragType, card.dataset.id); e.dataTransfer.effectAllowed = 'move'; card.classList.add('dragging');
-    };
-    const clearDrag = () => { grid.querySelectorAll('.dragging, .stack-target').forEach((c) => c.classList.remove('dragging', 'stack-target')); leave(); };
-    grid.ondragend = clearDrag;
-    grid.ondragover = (e) => {
-      const card = e.target.closest('.card');
-      if (!card || card.classList.contains('dragging') || busy || ![...e.dataTransfer.types].some((t) => t === dragType || t === 'Files')) return;
-      e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = e.dataTransfer.types.includes('Files') ? 'copy' : 'move'; card.classList.add('stack-target');
-    };
-    grid.ondragleave = (e) => { const card = e.target.closest('.card'); if (card && !card.contains(e.relatedTarget)) card.classList.remove('stack-target'); };
-    grid.ondrop = (e) => {
-      const card = e.target.closest('.card'); if (!card || busy) return;
-      e.preventDefault(); e.stopPropagation(); clearDrag();
-      const target = list.find((p) => p.id === card.dataset.id);
-      const source = list.find((p) => p.id === e.dataTransfer.getData(dragType));
-      if (source && source.id !== target.id) { openStacking(source, target, load); return; }
-      const file = e.dataTransfer.files[0];
-      if (file) { if (isVideo(file)) upload(file, target.id); else toast('Choose a video file.', true); }
-    };
-    grid.onkeydown = (e) => { if (e.target.matches('.card') && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); e.target.click(); } };
-    if (list.some((p) => p.status === 'processing')) pollT = setTimeout(load, 1500);
-  }
-  load();
-
-  function chooseUpload(file) {
-    if (busy) return;
-    if (!isVideo(file)) { toast('That is not a video file.', true); return; }
-    if (!projects.length) { upload(file); return; }
-    const m = modal(`<div class="m-head">Upload video</div><div class="m-body upload-body">
-      <div class="upload-filename">${esc(file.name)}</div>
-      <label class="field-label">Add to<select id="uploadTarget"><option value="">New project</option>${projects.map((p) => `<option value="${p.id}">${esc(p.name)} · V${p.versionCount + 1}</option>`).join('')}</select></label>
-      <p class="muted">Choose an existing project to keep revisions together. Each version has its own review.</p>
-    </div><div class="m-foot"><button class="btn" data-cancel>Cancel</button><div class="spacer"></div><button class="btn primary" data-upload>Upload video</button></div>`);
-    m.el.querySelector('[data-cancel]').onclick = m.close;
-    m.el.querySelector('[data-upload]').onclick = () => { const target = m.el.querySelector('#uploadTarget').value; m.close(); upload(file, target); };
-  }
-
-  async function upload(file, targetId) {
-    if (busy) return;
-    busy = true;
-    const prog = $('#prog'), bar = prog.firstElementChild, txt = $('#progText');
-    prog.classList.remove('hidden'); txt.classList.remove('hidden'); txt.textContent = 'Uploading…';
+// Notes a closed page could not deliver. The open video delivers its own.
+let sendingKept = false;
+async function sendKept() {
+  if (sendingKept) return; sendingKept = true;
+  for (const id of keptIds()) {
+    const open = () => location.hash.startsWith(`#/p/${id}`), kept = readKept(NOTES + id); if (open() || !kept) continue;
     try {
-      const p = await uploadVideo(file, targetId ? `/api/projects/${targetId}/versions` : '/api/projects', (percent) => {
-        bar.style.width = percent + '%'; txt.textContent = percent === 100 ? 'Preparing version…' : `Uploading ${percent}%`;
-      });
-      if (!dead) location.hash = `#/p/${p.id}`;
-    } catch (e) { if (!dead) toast(e.message, true); }
-    finally { busy = false; prog.classList.add('hidden'); txt.classList.add('hidden'); }
+      const p = await api('GET', `/api/projects/${id}`); if (open()) continue;
+      await api('PUT', `/api/projects/${id}`, { comments: applyChanges(p.comments || [], kept) });
+      if (JSON.stringify(readKept(NOTES + id)) === JSON.stringify(kept)) keep(NOTES + id, null);
+      toast(`Your notes for ${p.projectName} V${p.versionNumber} are now saved.`);
+    } catch { /* still no connection: tried again when the app is next opened or shown */ }
   }
+  sendingKept = false;
+}
+sendKept();
+window.addEventListener('online', sendKept);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) sendKept(); });
 
+// The opening screen never holds back a page that is ready: it ends with its first sweep, or at once on a reload.
+function finishBoot() {
+  const boot = $('#boot'); if (!boot) return;
+  try { sessionStorage.setItem('vm-booted', '1'); } catch { /* storage blocked */ }
+  if (boot.classList.contains('quick')) { boot.remove(); return; }
+  setTimeout(() => { boot.classList.add('done'); setTimeout(() => boot.remove(), 200); }, Math.max(0, 700 - performance.now()));
 }
 
 // ---------------- Review ----------------
-async function openReview(id, epoch) {
-  let p;
-  try { p = await api('GET', `/api/projects/${id}`); } catch (e) { if (epoch === routeEpoch) { toast(e.message, true); location.hash = '#/'; } return; }
-  if (epoch !== routeEpoch) return;
+function openReview(p) {
+  const id = p.id;
+  p.place ||= []; p.comments ||= [];
+  let onComputer = snapshot(p.comments);
+  const kept = readKept(NOTES + id), unfinished = readKept(DRAFT + id); if (kept) p.comments = applyChanges(p.comments, kept);
   document.title = `${p.projectName} · V${p.versionNumber} · Review`;
+  const known = store.projects.find((x) => x.id === p.projectId); if (known) known.openedAt = Date.now();
 
-  const reviewOpenedAt = Date.now();
   const newDraft = () => ({ f: null, fOut: null, tag: '', priority: '', kind: 'fix', shapes: [], sketch: null, refs: [] });
   const S = {
     p, fps: p.video.fps || 30, dur: 0, total: 1, vw: p.video.width || 1920, vh: p.video.height || 1080,
     uiTime: 0, lastMedia: 0, lastF: -1, playing: false, drawMode: false, activeId: null, filter: 'all',
     draft: newDraft(), editingId: null, dirty: false, saveT: null, uploading: 0, dead: false, scrubbing: false,
-    sprite: null, thumbCache: new Map(),
+    sprite: null, trackW: 0, thumbCache: new Map(),
   };
   const fpsOpts = [...new Set([...FPS_OPTIONS, S.fps])].sort((a, b) => a - b);
   let capEditor = null; // Captions tab, created on first open
 
-  const versionChips = p.versions.map((v) => `<button class="vchip ${v.id === id ? 'on' : ''}" data-version="${v.id}" title="${esc(v.name)} · ${new Date(v.createdAt).toLocaleString()}">V${v.number}${v.number === p.versions.length ? '<small>latest</small>' : ''}</button>`).join('');
+  const versionChips = p.versions.map((v) => `<button class="vchip ${v.number === p.versionNumber ? 'on' : ''}" data-version="${v.id}" title="${esc(v.name)} · ${new Date(v.createdAt).toLocaleString()}">V${v.number}${v.number === p.versions.length ? '<small>latest</small>' : ''}</button>`).join('');
   root.innerHTML = `
-  <div class="review">
+  <div class="review">${rail(p.place)}<div class="review-main">
     <header class="topbar">
-      <button class="logo" id="back" title="All projects" aria-label="All projects">${icon('play', 13, true)}</button>
-      <div class="crumbs"><span>Projects</span><input class="pname" id="pname" value="${esc(p.projectName)}" spellcheck="false" title="Rename project" aria-label="Project name"></div>
+      <button class="icon-btn" id="back" title="Back" aria-label="Back to folder">${icon('back', 18)}</button>
+      <div class="crumbs"><span class="crumb-links">${p.place.length ? p.place.map((s, i) => `<a href="${folderHash(p.place.slice(0, i + 1))}">${esc(s)}</a>`).join(icon('fwd', 11)) : '<a href="#/">Library</a>'}</span><input class="pname" id="pname" value="${esc(p.projectName)}" spellcheck="false" title="Rename project" aria-label="Project name"></div>
       <nav class="versions" aria-label="Versions"><div class="vchips" id="versions">${versionChips}</div>
-        ${p.versions.length > 1 ? `<span class="vsep"></span><button class="vlink" id="compareBtn">${icon('compare', 14)} Compare</button>` : ''}</nav>
+        ${p.versions.length > 1 ? `<button class="vlink" id="compareBtn" title="Compare two versions">${icon('compare', 15)}<span>Compare</span></button>` : ''}</nav>
       <div class="spacer"></div>
+      <span class="live-state ${p.source ? 'on' : ''}" title="${p.source ? 'Plays from ' + esc(p.source.engine) + ' code. New code updates this version; a new one starts after you leave notes or render.' : 'A finished video file'}"><span class="dot"></span>${p.source ? 'Live code' : 'Video file'}</span>
       <span class="saved" id="saved">Saved</span>
-      <span class="live-state ${p.source ? 'on' : ''}"><span class="dot"></span>${p.source ? 'Live from code · ' + esc(p.source.engine) : 'Video file'}</span>
+      <select class="stage-select hidden" id="stageSelect" aria-label="Status">${Object.entries(STAGES).map(([k, v]) => `<option value="${k}" ${k === p.stage ? 'selected' : ''}>${v}</option>`).join('')}</select>
       <details class="project-actions"><summary class="icon-btn" title="More" aria-label="More options">${icon('more', 18)}</summary><div class="project-menu">
-        <button class="menu-item" id="historyBtn">Version history</button>
-        ${p.source ? '<button class="menu-item" id="checkpointBtn">Save code as new version</button>' : '<button class="menu-item" id="linkReviewSource">Link source folder</button><button class="menu-item" id="newVersionBtn">Upload new version</button>'}
-        <button class="menu-item" id="exportBtn">Export review for Claude</button>
-        ${p.source ? '<button class="menu-item" id="contextBtn">Copy revision context</button>' : ''}
-        <button class="menu-item" id="settingsBtn">Settings</button>
-        <button class="menu-item" id="helpBtn">Keyboard shortcuts</button>
+        <button class="menu-item" id="historyBtn">${icon('history', 16)} Version history</button>
+        ${p.source ? `<button class="menu-item" id="checkpointBtn">${icon('stack', 16)} Save code as new version</button>` : `<button class="menu-item" id="linkReviewSource">${icon('link', 16)} Link source folder</button><button class="menu-item" id="newVersionBtn">${icon('upload', 16)} Upload new version</button>`}
+        <hr>
+        <button class="menu-item" id="exportBtn">${icon('export', 16)} Export review for Claude</button>
+        <button class="menu-item hidden" data-last-export></button>
+        ${p.source ? `<button class="menu-item" id="contextBtn">${icon('copy', 16)} Copy revision context</button>` : ''}
+        <button class="menu-item" data-reveal="video">${icon('folder', 16)} Show in folder</button>
+        ${p.source ? `<button class="menu-item" data-reveal="code">${icon('code', 16)} Open this version's code</button>` : ''}
+        <hr>
         <label class="menu-item fps">Frame rate <select id="fps">${fpsOpts.map((f) => `<option value="${f}" ${f === S.fps ? 'selected' : ''}>${f}</option>`).join('')}</select></label>
       </div></details>
-      ${p.source ? `<button class="btn" id="finalizeBtn">${icon('export', 15)} Render video</button>` : ''}
+      ${p.source ? `<button class="btn" id="finalizeBtn">${icon('export', 16)}<span>Render video</span></button>` : ''}
       <input type="file" id="versionFile" accept="video/*,.mov,.mkv,.m4v" hidden>
     </header>
     <div class="banner warn hidden" id="previewWarnings" role="status"></div>
@@ -342,47 +193,50 @@ async function openReview(id, epoch) {
       <section class="viewer">
         <div class="stage" id="stage">
           <div class="frame" id="frame"><video id="video" preload="auto" playsinline disablepictureinpicture class="${p.source ? 'hidden' : ''}"></video>${p.source ? '<iframe id="sourcePreview" class="source-preview" sandbox="allow-scripts" title="Live composition preview" allow="autoplay"></iframe>' : ''}<canvas id="overlay"></canvas></div>
+          <div class="flash" id="flash" aria-hidden="true"></div>
           <div class="drawbar hidden" id="drawbar"></div>
           <div class="stage-msg hidden" id="stageMsg"></div>
         </div>
         <div class="deck">
           <div class="transport">
-            <button class="play" id="playBtn" title="Play / pause (Space)" aria-label="Play">${icon('play', 18, true)}</button>
+            <button class="play" id="playBtn" title="Play / pause (Space)" aria-label="Play">${icon('play', 20, true)}</button>
             <div class="steps"><button class="sq" id="prevF" title="Previous frame (←)" aria-label="Previous frame">${icon('back', 14)}</button><button class="sq" id="nextF" title="Next frame (→)" aria-label="Next frame">${icon('fwd', 14)}</button></div>
             <div class="tc"><span id="tcNow">00:00.00</span><span class="dur">/ <span id="tcDur">00:00.00</span></span><span class="fr">frame <span id="frNow">0</span></span></div>
             <div class="spacer"></div>
             <div class="seg" id="rate" role="group" aria-label="Playback speed">${[0.5, 1, 2].map((r) => `<button data-rate="${r}" class="${r === 1 ? 'on' : ''}">${r}×</button>`).join('')}</div>
-            <button class="icon-btn" id="loopBtn" title="Loop" aria-label="Loop">${icon('loop', 16)}</button>
-            <button class="icon-btn" id="muteBtn" title="Mute (M)" aria-label="Mute">${icon('vol', 16)}</button>
-            <input type="range" id="vol" min="0" max="1" step="0.01" value="1" title="Volume" aria-label="Volume">
+            <button class="icon-btn" id="loopBtn" title="Loop" aria-label="Loop">${icon('loop', 18)}</button>
+            <div class="vol"><input type="range" id="vol" min="0" max="1" step="0.01" value="1" aria-label="Volume"><button class="icon-btn" id="muteBtn" title="Mute (M)" aria-label="Mute">${icon('vol', 18)}</button></div>
           </div>
           <div class="timeline" id="timeline">
             <div class="tl-marks" id="tlMarks"></div>
             <div class="tl-track" id="track">
+              <div class="tl-ruler" id="tlRuler"></div>
               <div class="tl-rail"><div class="tl-prog" id="tlProg"></div></div>
               <div class="tl-range hidden" id="tlRange"></div>
               <div class="tl-head" id="tlHead"></div>
             </div>
             <div class="tl-hover hidden" id="tlHover"><div class="tl-thumb" id="tlThumb"></div><span id="tlHoverTime"></span></div>
           </div>
+          <button id="notesBtn" aria-label="Show notes" aria-expanded="false">${icon('notes', 20)}<span></span></button>
         </div>
       </section>
       <aside class="panel" id="panel">
         <div class="panel-resizer" id="resizer" title="Drag to resize · double-click to reset"></div>
         <div class="panel-head">
-          ${p.source ? '<div class="seg panel-tabs" id="panelTabs"><button data-tab="notes" class="on">Notes</button><button data-tab="captions">Captions</button></div>' : '<h2>Notes</h2>'}<span class="count" id="count"></span>
+          ${p.source ? '<div class="seg panel-tabs" id="panelTabs"><button data-tab="notes" class="on">Notes</button><button data-tab="captions">' + (p.source.engine === 'hyperframes' ? 'Edit' : 'Captions') + '</button></div>' : '<h2>Notes</h2>'}<span class="count" id="count"></span>
           <div class="spacer"></div>
           <div class="seg small" id="filters"><button data-f="all" class="on">All</button><button data-f="fix">Change</button><button data-f="keep">Keep</button></div>
         </div>
         <div class="status-card hidden" id="agentStrip" role="status"></div>
         <div class="list" id="list"></div>
-        <div class="composer" id="composer">
+        <div class="note-bar"><div class="composer" id="composer">
           <div class="editing hidden" id="editingBar"><span id="editingText"></span><button class="link" id="cancelEdit">Cancel</button></div>
           <div class="box">
             <div class="c-row">
               <button class="stamp" id="tcChip"></button>
-              <button class="ghost-chip" id="inBtn" title="Start the note at this frame (I)">set start</button>
-              <button class="ghost-chip" id="outBtn" title="End the note at this frame (O)">+ end point</button>
+              <button class="ghost-chip" id="inBtn" title="Start the note at this frame (I)">Set start</button>
+              <button class="ghost-chip" id="outBtn" title="End the note at this frame (O)">Set end</button>
+              <button class="icon-btn" id="closeNote" title="Close" aria-label="Close the note box">${icon('x', 18)}</button>
             </div>
             <div class="input-wrap">
               <textarea id="ctext" rows="2" placeholder="${p.source ? 'What should change here? Type or tap the mic…' : 'What do you think of this frame?'}"></textarea>
@@ -405,21 +259,23 @@ async function openReview(id, epoch) {
         ${p.source ? `<div class="send-bar">
           <div class="send-row">
             <button class="send" id="sendBtn" disabled><span>Send to Claude</span>${icon('arrow', 16)}</button>
-            <button class="btn export-notes" id="exportNotesBtn" title="Export notes: save all notes, drawings and frame images as a review folder (REVIEW.md + review.json)">${icon('export', 15)} Export notes</button>
+            <button class="btn export-notes" id="exportNotesBtn" title="Export notes: save all notes, drawings and frame images as a review folder (REVIEW.md + review.json)">${icon('export', 15)} <span>Export<i class="wide"> notes</i></span></button>
           </div>
+          <button class="last-export hidden" data-last-export></button>
           <p class="send-hint" id="sendHint"></p>
-        </div>` : `<div class="send-bar">
-          <button class="send" id="exportNotesBtn" title="Export review: save all notes, drawings and frame images as a review folder (REVIEW.md + review.json)"><span>Export review for Claude</span>${icon('export', 16)}</button>
+        </div></div>` : `<div class="send-bar">
+          <button class="send" id="exportNotesBtn" title="Export review: save all notes, drawings and frame images as a review folder (REVIEW.md + review.json)"><span>Export<i class="wide"> review for Claude</i></span>${icon('export', 16)}</button>
+          <button class="last-export hidden" data-last-export></button>
           <p class="send-hint">Saves every note with its frame and marks to a folder. Paste the path into Claude.</p>
-        </div>`}
+        </div></div>`}
       </aside>
     </div>
-  </div>`;
+  </div></div>`;
 
-  const video = p.source ? new LiveMedia($('#sourcePreview'), id) : $('#video'), stage = $('#stage'), frame = $('#frame'), stageMsg = $('#stageMsg');
+  const video = p.source ? openPreview($('#sourcePreview'), id) : $('#video'), stage = $('#stage'), frame = $('#frame'), stageMsg = $('#stageMsg');
   const track = $('#track'), tlHead = $('#tlHead'), tlProg = $('#tlProg'), tlMarks = $('#tlMarks'), tlRange = $('#tlRange');
   const tlHover = $('#tlHover'), tlThumb = $('#tlThumb'), tlHoverTime = $('#tlHoverTime'), timeline = $('#timeline');
-  const ctext = $('#ctext'), list = $('#list');
+  const ctext = $('#ctext'), list = $('#list'), tcNow = $('#tcNow'), frNow = $('#frNow');
   const dictation = wireDictation($('#dictateBtn'), ctext, { toast, live: $('#liveWords'), state: $('#micState') });
 
   // ---------- frames & time ----------
@@ -460,16 +316,17 @@ async function openReview(id, epoch) {
 
   function updateTime(force = false) {
     const r = S.dur ? clamp(S.uiTime / S.dur, 0, 1) : 0;
-    tlHead.style.left = (r * 100) + '%';
-    tlProg.style.width = (r * 100) + '%';
+    // Transforms only: this runs on every frame of playback and must not cause a layout.
+    tlHead.style.transform = `translateX(${r * S.trackW}px)`;
+    tlProg.style.transform = `scaleX(${r})`;
     const f = curFrame();
     if (f !== S.lastF || force) {
       S.lastF = f;
-      $('#tcNow').textContent = fmtF(f);
-      $('#frNow').textContent = String(f);
+      tcNow.textContent = fmtF(f);
+      frNow.textContent = String(f);
       overlay.render();
       capEditor?.onFrame();
-      if (S.draft.f == null) renderChip();
+      if (S.draft.f == null && (force || !S.playing || f % 6 === 0)) renderChip(); // five times a second is enough while playing
     }
   }
 
@@ -493,12 +350,12 @@ async function openReview(id, epoch) {
       S.lastMedia = S.uiTime = video.currentTime; updateTime();
     }
   });
-  video.addEventListener('play', () => { S.playing = true; $('#playBtn').innerHTML = icon('pause', 18, true); overlay.render(); });
+  video.addEventListener('play', () => { S.playing = true; $('#playBtn').innerHTML = icon('pause', 20, true); $('#playBtn').setAttribute('aria-label', 'Pause'); overlay.render(); });
   video.addEventListener('pause', () => {
-    S.playing = false; $('#playBtn').innerHTML = icon('play', 18, true);
+    S.playing = false; $('#playBtn').innerHTML = icon('play', 20, true); $('#playBtn').setAttribute('aria-label', 'Play');
     // Snap to the exact frame on screen so frame numbers and marks line up.
     if (!p.source && !S.scrubbing && seek.target == null && !seek.busy && S.dur) gotoFrame(frameOf(S.lastMedia || video.currentTime));
-    else overlay.render();
+    else updateTime(true);
   });
   video.addEventListener('ended', () => { S.uiTime = S.dur; updateTime(true); });
 
@@ -507,7 +364,7 @@ async function openReview(id, epoch) {
     if (video.paused) {
       if (S.drawMode) setDrawMode(false);
       if (curFrame() >= S.total - 1) { gotoFrame(0); }
-      video.play().catch((e) => toast('Playback failed: ' + e.message, true));
+      video.play().catch((e) => { if (e.name !== 'AbortError') toast('Playback failed: ' + e.message, true); }); // AbortError: a scrub or pause cut the play request short, not a failure
     } else video.pause();
   }
   function step(n) { if (!video.paused) video.pause(); gotoFrame(curFrame() + n); }
@@ -534,18 +391,26 @@ async function openReview(id, epoch) {
   function layout() {
     const r = stage.getBoundingClientRect();
     // While drawing, reserve room for the toolbar so it never covers the frame.
-    const top = S.drawMode ? $('#drawbar').offsetHeight + 20 : 16;
-    stage.style.paddingTop = (top - 16) + 'px';
-    const pad = 16, aw = Math.max(50, r.width - pad * 2), ah = Math.max(50, r.height - top - pad);
+    const pad = PHONE.matches ? 0 : 16, top = S.drawMode ? $('#drawbar').offsetHeight + 20 : pad;
+    stage.style.paddingTop = (top - pad) + 'px';
+    const aw = Math.max(50, r.width - pad * 2), ah = Math.max(50, r.height - top - pad);
     const ar = S.vw / S.vh || 16 / 9;
+    stage.style.setProperty('--ar', ar.toFixed(4)); // phones size the stage to the clip's shape
     let w = aw, h = aw / ar;
     if (h > ah) { h = ah; w = ah * ar; }
     frame.style.width = Math.round(w) + 'px'; frame.style.height = Math.round(h) + 'px';
     overlay.resize(Math.round(w), Math.round(h));
     capEditor?.onLayout();
   }
-  const ro = new ResizeObserver(() => layout());
-  ro.observe(stage);
+  function renderRuler() {
+    const w = track.clientWidth; if (!S.dur || !w) return;
+    const step = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600].find((s) => s / S.dur * w >= 64) || 1200, pct = (t) => t / S.dur * 100;
+    let h = '';
+    for (let i = 0; i * step / 5 < S.dur; i++) { const t = i * step / 5, major = i % 5 === 0; h += `<i class="${major ? 'major' : ''}" style="left:${pct(t)}%">${major && pct(t) < 97 ? (step < 1 ? t.toFixed(1) + 's' : `${Math.floor(t / 60)}:${String(Math.round(t % 60)).padStart(2, '0')}`) : ''}</i>`; }
+    $('#tlRuler').innerHTML = h;
+  }
+  const ro = new ResizeObserver((entries) => { if (entries.some((e) => e.target === stage)) layout(); if (entries.some((e) => e.target === track)) { S.trackW = track.clientWidth; renderRuler(); renderMarks(); updateTime(); } });
+  ro.observe(stage); ro.observe(track);
 
   // Resizable comments panel (width remembered per browser).
   const body = $('.review-body');
@@ -567,33 +432,39 @@ async function openReview(id, epoch) {
   });
   resizer.addEventListener('dblclick', () => { body.style.removeProperty('--panel-w'); try { localStorage.removeItem('vr-panel-w'); } catch { /* ignore */ } });
 
-  function showMsg(html) { stageMsg.innerHTML = html; stageMsg.classList.toggle('hidden', !html); }
+  function showMsg(html) { if (html) stageMsg.innerHTML = html; stageMsg.classList.toggle('hidden', !html); } // keeps the old message while it fades
 
   // ---------- video load ----------
   function initVideo() {
     const v = S.p.video;
-    if (p.source) { showMsg('<div><div class="spinner"></div>Preparing live code preview…</div>'); video.src = 'source'; return; }
+    if (p.source) { showMsg(loader('Building the live preview')); video.src = 'source'; return; }
     if (!v.playback) { showMsg('<div>Video has no playable file.</div>'); return; }
     if (v.warning) toast(v.warning, true);
-    showMsg('<div><div class="spinner"></div>Loading video…</div>');
+    showMsg(loader('Loading video'));
     video.src = `/media/${id}/${v.playback}`;
-    if (v.sprite) {
-      const img = new Image();
-      img.onload = () => { S.sprite = { ...v.sprite, img, tw: img.naturalWidth / v.sprite.cols, th: img.naturalHeight / v.sprite.rows }; };
-      img.src = `/media/${id}/${v.sprite.file}`;
-    }
+    showSprite();
   }
+  function showSprite() {
+    const { sprite } = S.p.video; if (!sprite) return;
+    const img = new Image();
+    img.onload = () => { if (S.dead) return; S.sprite = { ...sprite, img, tw: img.naturalWidth / sprite.cols, th: img.naturalHeight / sprite.rows }; };
+    img.src = `/media/${id}/${sprite.file}`;
+  }
+  video.addEventListener('preparing', ({ detail: { done, total } }) => showMsg(loader('Making small copies for your phone', `${done} of ${total}. Only the first time.`)));
+  video.addEventListener('loading', ({ detail }) => showMsg(loader('Loading the video', `${detail}%`)));
   video.addEventListener('loadedmetadata', () => {
     if (p.source && video.fps) { S.fps = video.fps; syncFpsSelect(); S.p.video = { ...S.p.video, fps: video.fps, width: video.videoWidth, height: video.videoHeight, duration: video.duration }; api('PUT', `/api/projects/${id}`, { previewMetadata: S.p.video }).catch(() => {}); }
     S.dur = video.duration || S.p.video.duration || 0;
+    const wasWide = S.vw > S.vh;
     S.vw = video.videoWidth || S.vw; S.vh = video.videoHeight || S.vh;
+    if (S.vw > S.vh !== wasWide) showNotes(S.vw > S.vh);
     S.total = Math.max(1, Math.round(S.dur * S.fps));
     $('#tcDur').textContent = fmtTime(S.dur);
-    layout(); renderMarks(); renderList(); renderComposer();
+    layout(); renderRuler(); renderMarks(); renderList(); renderComposer();
     let restore = 0; try { restore = Number(sessionStorage.getItem('vm-preview-time-' + id) || 0); sessionStorage.removeItem('vm-preview-time-' + id); } catch {}
     if (!p.source || restore > 0) gotoFrame(frameOf(restore));
   });
-  video.addEventListener('loadeddata', () => showMsg(''));
+  video.addEventListener('loadeddata', () => { showMsg(''); if (p.source) showSprite(); });
   video.addEventListener('error', () => {
     if (S.dead || !video.getAttribute('src')) return;
     if (p.source) { showMsg(`<div><b>Preview needs attention</b><br><span class="muted">${esc(video.errorMessage || 'The source project could not be loaded.')}</span></div>`); return; }
@@ -601,7 +472,7 @@ async function openReview(id, epoch) {
   });
 
   async function waitReady() {
-    showMsg('<div><div class="spinner"></div>Preparing a smooth-scrub copy of the video…<br><span class="muted">One-time step. Usually a few seconds.</span></div>');
+    showMsg(loader('Preparing a smooth-scrub copy', 'One-time step. Usually a few seconds.'));
     while (!S.dead) {
       await new Promise((r) => setTimeout(r, 1000));
       try {
@@ -619,20 +490,27 @@ async function openReview(id, epoch) {
   if (p.status === 'processing') waitReady(); else initVideo();
 
   // ---------- saving ----------
+  const lastExport = root.querySelectorAll('[data-last-export]'); // under the send button, and in the menu on phones
   function setSaved(t, warn = false) { if (S.dead) return; const el = $('#saved'); if (el) { el.textContent = t; el.classList.toggle('warn', warn); } }
-  function save() { S.dirty = true; setSaved('Saving…'); clearTimeout(S.saveT); S.saveT = setTimeout(flush, 350); }
+  const keepNotes = () => keep(NOTES + id, changesSince(onComputer, S.p.comments));
+  function save() { S.dirty = true; keepNotes(); lastExport.forEach((b) => b.classList.add('hidden')); setSaved('Saving…'); clearTimeout(S.saveT); S.saveT = setTimeout(flush, 350); }
   let saving = Promise.resolve();
   function flush() {
     clearTimeout(S.saveT);
     saving = saving.then(async () => {
       if (!S.dirty) return true;
       S.dirty = false; S.saving = true;
+      const renamed = S.renamed, sent = snapshot(S.p.comments); S.renamed = false;
       try {
-        await api('PUT', `/api/projects/${id}`, { comments: S.p.comments, projectName: S.p.projectName, fps: S.fps });
-        if (!S.dirty) setSaved('Saved');
+        await api('PUT', `/api/projects/${id}`, { comments: S.p.comments, projectName: renamed ? S.p.projectName : undefined, fps: S.fps }, AbortSignal.timeout(15000));
+        onComputer = sent; keepNotes();
+        if (S.offline) { S.offline = false; if (!S.dead) toast('Connected again. Your notes are saved.'); }
+        if (!S.dirty) { setSaved('Saved'); loadLastExport(); }
         return true;
       } catch (e) {
-        S.dirty = true; setSaved('Not saved, retrying…', true);
+        S.dirty = true; S.renamed ||= renamed; setSaved('Not saved, retrying…', true);
+        if (!S.offline && !S.dead && PHONE.matches) toast(keepNotes() ? 'No connection. Your notes are kept on this phone and saved later.' : 'No connection. Keep this page open until your notes are saved.', true);
+        S.offline = true;
         if (!S.dead) S.saveT = setTimeout(flush, 2000);
         return false;
       } finally { S.saving = false; }
@@ -645,6 +523,9 @@ async function openReview(id, epoch) {
   const cls = (c) => c.kind === 'keep' ? 'keep' : (c.priority || '');
   const draftDirty = () => !!(ctext.value.trim() || S.draft.shapes.length || S.draft.sketch || S.draft.refs.length);
 
+  // The note being written, in case the phone closes the page.
+  const keepDraft = () => { if (!S.dead) keep(DRAFT + id, draftDirty() ? { text: ctext.value, draft: S.draft, editingId: S.editingId } : null); };
+
   function sketchThumb(sk, key) {
     const k = key + JSON.stringify(sk).length + ':' + sk.shapes.length + sk.bg + sk.aspect;
     if (!S.thumbCache.has(k)) S.thumbCache.set(k, renderSketch(sk, 160).toDataURL('image/png'));
@@ -656,12 +537,12 @@ async function openReview(id, epoch) {
     const nums = new Map(all.map((c, i) => [c.id, i + 1]));
     const f = S.filter;
     const vis = all.filter((c) => f === 'all' || (f === 'keep' ? c.kind === 'keep' : c.kind !== 'keep'));
-    $('#count').textContent = all.length ? String(all.length) : '';
+    $('#count').textContent = $('#notesBtn span').textContent = all.length ? String(all.length) : '';
     renderSend();
     list.innerHTML = vis.length ? vis.map((c) => {
       const n = nums.get(c.id);
       const status = c.kind === 'keep' ? '<span class="state keep">Keep as is</span>' : c.sentAt ? `<span class="state sent">${icon('check', 12)} Sent</span>` : p.source ? '<span class="state new">Not sent yet</span>' : '';
-      return `<article class="c-item ${c.id === S.activeId ? 'active' : ''} ${c.kind === 'keep' ? 'keep' : ''}" data-id="${c.id}">
+      return `<article class="c-item ${c.id === S.activeId ? 'active' : ''} ${c.kind === 'keep' ? 'keep' : ''} ${c.id === S.freshId ? 'fresh' : ''}" data-id="${c.id}">
         <span class="num ${cls(c)}">${n}</span>
         <div class="bubble">
           <div class="c-top">
@@ -689,10 +570,15 @@ async function openReview(id, epoch) {
     if (!S.dur) return;
     const all = sorted();
     const nums = new Map(all.map((c, i) => [c.id, i + 1]));
-    tlMarks.innerHTML = all.map((c) => {
-      const left = ((c.f + 0.5) / S.total) * 100;
-      const range = c.fOut != null ? `<div class="tl-mark-range ${cls(c)}" style="left:${left}%;width:${((c.fOut - c.f) / S.total) * 100}%"></div>` : '';
-      return `${range}<div class="tl-mark ${cls(c)} ${c.id === S.activeId ? 'active' : ''}" data-id="${c.id}" style="left:${left}%" title="#${nums.get(c.id)} ${fmtF(c.f)} ${esc((c.text || '').slice(0, 60))}">${nums.get(c.id)}</div>`;
+    const pct = (c) => ((c.f + 0.5) / S.total) * 100;
+    const range = (c) => c.fOut != null ? `<div class="tl-mark-range ${cls(c)}" style="left:${pct(c)}%;width:${((c.fOut - c.f) / S.total) * 100}%"></div>` : '';
+    if (PHONE.matches) {
+      tlMarks.innerHTML = all.filter((c) => c.id === S.activeId).map(range).join('') + groupPins(all.map(pct), track.clientWidth).map(({ x, from, to }) => {
+        const notes = all.slice(from, to + 1), on = notes.find((c) => c.id === S.activeId), kind = notes.every((c) => c.kind === 'keep') ? 'keep' : notes.some((c) => cls(c) === 'must') ? 'must' : '';
+        return `<button class="tl-mark ${kind} ${on ? 'active' : ''}" data-id="${(on || notes[0]).id}" data-ids="${notes.map((c) => c.id).join(' ')}" style="left:${x}px" aria-label="Note ${from + 1}${to > from ? ` to ${to + 1}` : ''}">${from + 1}${to > from ? `–${to + 1}` : ''}</button>`;
+      }).join('');
+    } else tlMarks.innerHTML = all.map((c) => {
+      return `${range(c)}<div class="tl-mark ${cls(c)} ${c.id === S.activeId ? 'active' : ''}" data-id="${c.id}" style="left:${pct(c)}%" title="#${nums.get(c.id)} ${fmtF(c.f)} ${esc((c.text || '').slice(0, 60))}">${nums.get(c.id)}</div>`;
     }).join('');
     const d = S.draft;
     if (d.f != null && d.fOut != null) {
@@ -721,8 +607,9 @@ async function openReview(id, epoch) {
   });
   tlMarks.addEventListener('click', (e) => {
     const m = e.target.closest('.tl-mark'); if (!m) return;
-    const c = S.p.comments.find((x) => x.id === m.dataset.id);
-    if (c) { select(c); list.querySelector(`[data-id="${c.id}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+    const ids = (m.dataset.ids || m.dataset.id).split(' '), next = ids[(ids.indexOf(S.activeId) + 1) % ids.length]; // a pin for several notes steps through them
+    const c = S.p.comments.find((x) => x.id === next);
+    if (c) { showNotes(true); select(c); list.querySelector(`[data-id="${c.id}"]`)?.scrollIntoView(PHONE.matches ? { block: 'start' } : { block: 'nearest', behavior: 'smooth' }); }
   });
   $('#filters').addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
@@ -731,17 +618,36 @@ async function openReview(id, epoch) {
     renderList();
   });
 
+  // Phones: the video has the screen; the notes are a panel that slides up under a smaller video (a tap or a swipe). Wide clips start with it open, they are small either way.
+  function showNotes(on) {
+    $('.review-main').classList.toggle('notes-open', on);
+    $('#notesBtn').setAttribute('aria-expanded', on);
+    if (on) list.querySelector('.active')?.scrollIntoView({ block: 'nearest' });
+  }
+  $('#notesBtn').onclick = () => showNotes(!$('.review-main').classList.contains('notes-open'));
+  let swipe = null;
+  root.querySelectorAll('.stage, .panel-head, .note-bar').forEach((el) => {
+    el.addEventListener('touchstart', (e) => { swipe = PHONE.matches && e.touches.length === 1 && !S.drawMode && !$('.composing') && !(visualViewport?.scale > 1.01) ? e.touches[0] : null; }, { passive: true });
+    el.addEventListener('touchend', (e) => {
+      if (!swipe) return;
+      const t = e.changedTouches[0], dx = t.clientX - swipe.clientX, dy = t.clientY - swipe.clientY; swipe = null;
+      if (Math.abs(dy) > 45 && Math.abs(dy) > Math.abs(dx) * 1.5 && !$('.cap-panel:not(.hidden)')) showNotes(dy < 0);
+    });
+  });
+
   function removeComment(c) {
     const n = sorted().findIndex((x) => x.id === c.id) + 1;
-    if (!confirm(`Delete comment #${n}?`)) return;
     S.p.comments = S.p.comments.filter((x) => x.id !== c.id);
     if (S.editingId === c.id) resetDraft();
     if (S.activeId === c.id) S.activeId = null;
-    save(); renderList(); renderMarks(); overlay.render();
+    const redraw = () => { save(); renderList(); renderMarks(); overlay.render(); };
+    redraw();
+    toast(`Note ${n} deleted`, false, { label: 'Undo', run: () => { if (S.dead) { toast('This version was closed, so the note could not be put back.', true); return; } S.p.comments.push(c); redraw(); } });
   }
 
-  function startEdit(c) {
-    if (S.editingId !== c.id && draftDirty() && !confirm('Discard the comment you are writing?')) return;
+  const DISCARD = { action: 'Discard', danger: true };
+  async function startEdit(c) {
+    if (S.editingId !== c.id && draftDirty() && !await confirmBox('Discard the note you are writing?', DISCARD)) return;
     setDrawMode(false);
     S.editingId = c.id; S.activeId = c.id;
     S.draft = { f: c.f, fOut: c.fOut ?? null, tag: c.tag || '', priority: c.priority || '', kind: c.kind || 'fix',
@@ -754,10 +660,20 @@ async function openReview(id, epoch) {
     ctext.focus();
   }
 
+  // Phones: the note box is one line until a note is being written. Then it has the screen together with the video and timeline.
+  function setComposing(on) {
+    $('.review-main').classList.toggle('composing', on);
+    if (!PHONE.matches) return;
+    ctext.placeholder = on ? 'What should change here?' : 'Add a note…';
+    if (!on) ctext.blur();
+  }
+  // The frame a phone note was started on stays its frame while the playhead moves on to find the end.
+  function pinOnPhone() { if (PHONE.matches && S.dur && S.draft.f == null) { S.draft.f = curFrame(); renderChip(); } }
+
   function resetDraft() {
     S.draft = newDraft(); S.editingId = null; ctext.value = '';
     overlay.undoStack = [];
-    setDrawMode(false);
+    setDrawMode(false); setComposing(false);
     renderComposer(); renderMarks(); overlay.render();
   }
 
@@ -777,10 +693,10 @@ async function openReview(id, epoch) {
     };
     if (old) S.p.comments = S.p.comments.map((x) => (x.id === old.id ? c : x));
     else S.p.comments.push(c);
-    S.activeId = c.id;
+    S.activeId = c.id; S.freshId = old ? null : c.id;
     resetDraft();
-    save(); renderList(); renderMarks(); overlay.render();
-    list.querySelector(`[data-id="${c.id}"]`)?.scrollIntoView({ block: 'nearest' });
+    save(); renderList(); S.freshId = null; renderMarks(); overlay.render();
+    list.querySelector(`[data-id="${c.id}"]`)?.scrollIntoView({ block: PHONE.matches ? 'start' : 'nearest' });
     toast(old ? 'Note updated' : 'Note added');
     renderSend();
   }
@@ -792,7 +708,7 @@ async function openReview(id, epoch) {
     const btn = $('#sendBtn'); if (!btn) return;
     const n = unsent().length;
     btn.disabled = !n || S.sending;
-    btn.querySelector('span').textContent = S.sending ? 'Opening Claude…' : n ? `Send ${n} new note${n === 1 ? '' : 's'} to Claude` : 'Send to Claude';
+    btn.querySelector('span').innerHTML = S.sending ? 'Opening<i class="wide"> Claude</i>…' : n ? `Send ${n}<i class="wide"> new note${n === 1 ? '' : 's'} to Claude</i>` : 'Send to Claude';
     $('#sendHint').innerHTML = n
       ? `Opens a new Claude Code session in <b>${esc(p.source.sourceRoot.split(/[\\/]/).pop())}</b>${claudeModel ? ` · built with ${esc(claudeModel.label)}` : ''}`
       : 'Add notes on the frames you want changed, then send them together.';
@@ -833,11 +749,13 @@ async function openReview(id, epoch) {
   function renderAttach() {
     const d = S.draft, el = $('#attach');
     const parts = [];
-    if (d.shapes.length) parts.push(`<span class="att mark-chip" title="Click to edit drawing" data-a="draw">${icon('pen', 12)} ${d.shapes.length} mark${d.shapes.length === 1 ? '' : 's'} at ${fmtF(d.f ?? 0)}<button class="x" data-rm="shapes" title="Remove drawing">✕</button></span>`);
-    if (d.sketch) parts.push(`<span class="att"><img class="media-thumb" data-a="sketch" src="${sketchThumb(d.sketch, 'draft')}" title="Click to edit sketch"><button class="x" data-rm="sketch" title="Remove sketch">✕</button></span>`);
-    d.refs.forEach((r, i) => parts.push(`<span class="att"><img class="media-thumb" data-a="ref" data-src="/media/${id}/assets/${esc(r)}" src="/media/${id}/assets/${esc(r)}"><button class="x" data-rm="ref" data-i="${i}" title="Remove image">✕</button></span>`));
-    if (S.uploading) parts.push('<span class="mark-chip"><span class="spinner" style="width:12px;height:12px;border-width:2px;margin:0"></span> Uploading…</span>');
+    if (d.shapes.length || d.sketch || d.refs.length || S.uploading) setComposing(true);
+    if (d.shapes.length) parts.push(`<span class="att mark-chip" title="Click to edit drawing" data-a="draw">${icon('pen', 12)} ${d.shapes.length} mark${d.shapes.length === 1 ? '' : 's'} at ${fmtF(d.f ?? 0)}<button class="x" data-rm="shapes" title="Remove drawing" aria-label="Remove drawing">${icon('x', 10)}</button></span>`);
+    if (d.sketch) parts.push(`<span class="att"><img class="media-thumb" data-a="sketch" src="${sketchThumb(d.sketch, 'draft')}" title="Click to edit sketch"><button class="x" data-rm="sketch" title="Remove sketch" aria-label="Remove sketch">${icon('x', 10)}</button></span>`);
+    d.refs.forEach((r, i) => parts.push(`<span class="att"><img class="media-thumb" data-a="ref" data-src="/media/${id}/assets/${esc(r)}" src="/media/${id}/assets/${esc(r)}"><button class="x" data-rm="ref" data-i="${i}" title="Remove image" aria-label="Remove image">${icon('x', 10)}</button></span>`));
+    if (S.uploading) parts.push('<span class="mark-chip">Uploading…</span>');
     el.innerHTML = parts.join('');
+    keepDraft();
   }
   $('#attach').addEventListener('click', (e) => {
     const rm = e.target.closest('[data-rm]');
@@ -884,17 +802,22 @@ async function openReview(id, epoch) {
   function setOut() {
     if (!S.dur) return;
     const d = S.draft, f = curFrame();
-    if (d.f == null) { toast('Set an in point first (I), then move and press O.'); return; }
-    if (f <= d.f) { toast('Out point must be after the in point.'); return; }
+    if (d.f == null) { toast('Set the start first, then move to the end and set it.'); return; }
+    if (f <= d.f) { toast('Move past the start first, then set the end.'); return; }
     d.fOut = f;
-    renderChip(); renderMarks();
+    renderChip(); renderMarks(); keepDraft();
   }
   $('#inBtn').onclick = setIn;
   $('#outBtn').onclick = setOut;
   $('#keepBtn').onclick = () => { S.draft.kind = S.draft.kind === 'keep' ? 'fix' : 'keep'; renderComposer(); };
   $('#postBtn').onclick = post;
   $('#cancelEdit').onclick = () => resetDraft();
-  ctext.addEventListener('focus', () => { if (!video.paused) video.pause(); });
+  $('#closeNote').onclick = async () => { if (!draftDirty() || await confirmBox('Discard the note you are writing?', DISCARD)) resetDraft(); };
+  ctext.addEventListener('focus', () => { if (!video.paused) video.pause(); setComposing(true); });
+  ctext.addEventListener('input', () => { setComposing(true); if (ctext.value.trim()) pinOnPhone(); keepDraft(); });
+  $('#dictateBtn').addEventListener('click', () => { if (!PHONE.matches) return; if (!video.paused) video.pause(); setComposing(true); pinOnPhone(); });
+  // A tap on a button keeps the keyboard: the page would otherwise move under the finger and the tap would miss.
+  for (const el of [$('#composer'), $('.transport')]) el.addEventListener('mousedown', (e) => { if (e.target.closest('button')) e.preventDefault(); });
   ctext.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); post(); }
     if (e.key === 'Escape') { e.preventDefault(); ctext.blur(); }
@@ -913,6 +836,8 @@ async function openReview(id, epoch) {
     $('#drawbar').classList.toggle('hidden', !on);
     frame.classList.toggle('drawing', on);
     $('#drawBtn').classList.toggle('on', on);
+    $('.review-main').classList.toggle('drawing', on);
+    if (PHONE.matches) { if (on) { setComposing(true); ctext.blur(); } else if (!draftDirty() && !S.editingId && S.draft.f != null) resetDraft(); } // nothing was drawn
     layout(); renderChip(); renderAttach();
   }
   $('#drawBtn').onclick = () => setDrawMode(!S.drawMode);
@@ -955,8 +880,14 @@ async function openReview(id, epoch) {
 
   // ---------- transport ----------
   $('#playBtn').onclick = togglePlay;
-  $('#prevF').onclick = () => step(-1);
-  $('#nextF').onclick = () => step(1);
+  // Click for one frame, hold to keep going.
+  for (const [button, n] of [[$('#prevF'), -1], [$('#nextF'), 1]]) {
+    let wait = 0, repeat = 0;
+    const stop = () => { clearTimeout(wait); clearInterval(repeat); };
+    button.onpointerdown = (e) => { if (e.button !== 0) return; stop(); step(n); wait = setTimeout(() => { repeat = setInterval(() => (S.dead ? stop() : step(n)), 60); }, 350); };
+    button.onpointerup = button.onpointerleave = button.onpointercancel = stop;
+    button.onclick = (e) => { if (e.detail === 0) step(n); }; // keyboard and screen readers
+  }
   $('#rate').onclick = (e) => {
     const b = e.target.closest('[data-rate]'); if (!b) return;
     video.playbackRate = +b.dataset.rate;
@@ -971,7 +902,21 @@ async function openReview(id, epoch) {
   $('#muteBtn').onclick = () => { video.muted = !video.muted; syncMute(); };
   $('#vol').oninput = (e) => { video.volume = +e.target.value; if (video.volume > 0) video.muted = false; syncMute(); };
   syncMute();
-  stage.addEventListener('click', (e) => { if (!S.drawMode && (e.target === video || e.target === stage)) togglePlay(); });
+  // Click the picture to play or pause. Hold it to run at double speed.
+  const flash = (html) => { const el = $('#flash'); el.innerHTML = html; el.classList.remove('go'); void el.offsetWidth; el.classList.add('go'); };
+  const openedAt = performance.now(); // the second click of a fast double click on a card lands here and is not for the player
+  const onPicture = (e) => !S.drawMode && performance.now() - openedAt > 450 && (e.target === video || e.target === stage || e.target === frame);
+  let fast = null;
+  const endFast = () => { if (!fast) return; clearTimeout(fast.timer); if (fast.on) { video.playbackRate = fast.rate; if (fast.paused) video.pause(); stage.classList.remove('fast'); } const was = fast.on; fast = null; return was; };
+  stage.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !onPicture(e) || !S.dur) return;
+    fast = { on: false, rate: video.playbackRate, paused: video.paused };
+    fast.timer = setTimeout(() => { fast.on = true; stage.classList.add('fast'); video.playbackRate = 2; if (video.paused) video.play().catch(() => {}); }, 350);
+  });
+  let heldFast = false;
+  const releaseFast = () => { heldFast = !!endFast(); };
+  window.addEventListener('pointerup', releaseFast); window.addEventListener('pointercancel', releaseFast);
+  stage.addEventListener('click', (e) => { if (heldFast) { heldFast = false; return; } if (onPicture(e)) { flash(icon(video.paused ? 'play' : 'pause', 30, true)); togglePlay(); } });
 
   // ---------- timeline scrubbing ----------
   let scrubRect = null, pointerFrame = 0, pointerEvent = null;
@@ -990,6 +935,7 @@ async function openReview(id, epoch) {
     scrubTo(e);
   });
   track.addEventListener('pointermove', (e) => {
+    if (S.scrubbing && !(e.buttons & 1)) endScrub(e); // the release was missed: without this the playhead sticks to the pointer and the sound stays off
     pointerEvent = e;
     if (!pointerFrame) pointerFrame = requestAnimationFrame(() => {
       pointerFrame = 0; if (S.dead || !pointerEvent) return;
@@ -1011,6 +957,7 @@ async function openReview(id, epoch) {
   };
   track.addEventListener('pointerup', endScrub);
   track.addEventListener('pointercancel', endScrub);
+  track.addEventListener('lostpointercapture', endScrub);
   track.addEventListener('pointerleave', () => { if (!S.scrubbing) tlHover.classList.add('hidden'); });
 
   function hoverAt(e) {
@@ -1019,7 +966,7 @@ async function openReview(id, epoch) {
     tlHoverTime.textContent = `${fmtF(Math.min(f, S.total - 1))} · F${Math.min(f, S.total - 1)}`;
     const sp = S.sprite;
     if (sp) {
-      const s = 130 / Math.max(sp.tw, sp.th);
+      const s = 160 / Math.max(sp.tw, sp.th);
       const idx = Math.min(sp.count - 1, Math.floor(r * sp.count));
       const col = idx % sp.cols, row = Math.floor(idx / sp.cols);
       Object.assign(tlThumb.style, {
@@ -1035,18 +982,28 @@ async function openReview(id, epoch) {
   }
 
   // ---------- header ----------
-  $('#back').onclick = () => navigate('#/');
+  $('#back').onclick = () => navigate(p.place.length ? folderHash(p.place) : '#/');
+  const follow = (e) => { const a = e.target.closest('a'); if (a && !e.metaKey && !e.ctrlKey) { e.preventDefault(); navigate(a.getAttribute('href')); } };
+  $('.crumb-links').onclick = follow; $('.rail').onclick = follow;
+  const search = () => openSearch(navigate, [{ label: 'Compare versions', icon: 'compare', run: () => $('#compareBtn')?.click() }, { label: 'Keyboard shortcuts', icon: 'help', run: showHelp }, { label: 'Settings', icon: 'gear', run: () => $('#settingsBtn').click() }].filter((a) => a.icon !== 'compare' || p.versions.length > 1));
+  $('#searchBtn').onclick = search;
+  $('#stageSelect').classList.toggle('hidden', !store.library.organized);
+  $('#stageSelect').onchange = async (e) => { try { await api('POST', `/api/projects/${id}/organize`, { stage: e.target.value }); p.stage = e.target.value; if (known) known.stage = p.stage; toast('Status saved'); } catch (err) { e.target.value = p.stage; toast(err.message, true); } };
+  root.querySelectorAll('[data-reveal]').forEach((b) => { b.onclick = async () => { if (b.dataset.reveal === 'code') toast('Preparing the code folder…'); try { await api('POST', `/api/projects/${id}/reveal`, { what: b.dataset.reveal }); } catch (err) { toast(err.message, true); } }; });
+  api('POST', `/api/projects/${id}/opened`, {}).catch(() => {});
   $('#pname').onchange = (e) => {
     const v = e.target.value.trim();
     if (!v) { e.target.value = S.p.projectName; return; }
-    S.p.projectName = v; document.title = `${v} · V${p.versionNumber} · Review`; save();
+    S.p.projectName = v; S.renamed = true; document.title = `${v} · V${p.versionNumber} · Review`; save();
   };
   $('#pname').onkeydown = (e) => { if (e.key === 'Enter') e.target.blur(); };
   async function canLeave() {
     if (S.versionUploading || S.uploading) { toast('Wait for the upload to finish.'); return false; }
-    if (draftDirty() && !confirm('You have an unposted comment. Discard it and continue?')) return false;
-    if (capEditor?.dirty() && !S.capSaved && !confirm('You have unsaved caption changes. Discard them and continue?')) return false;
+    if (draftDirty() && !await confirmBox('Discard the note you are writing?', { ...DISCARD, text: 'It has not been added yet.' })) return false;
+    keep(DRAFT + id, null);
+    if (capEditor?.dirty() && !S.capSaved && !await confirmBox('Discard your caption changes?', { ...DISCARD, text: 'They have not been saved as a version.' })) return false;
     if (!await flush()) { toast('Your review could not be saved. Try again before switching versions.', true); return false; }
+    if (capEditor?.dirty() && !S.capSaved) capEditor.discard?.();
     return !S.dead;
   }
   async function navigate(hash) { if (await canLeave()) location.hash = hash; }
@@ -1054,12 +1011,13 @@ async function openReview(id, epoch) {
     const b = e.target.closest('[data-version]'); if (!b || b.dataset.version === id) return;
     if (await canLeave()) location.hash = `#/p/${b.dataset.version}`;
   };
-  $('#versions').querySelector('.on')?.scrollIntoView({ inline: 'nearest' });
+  { const strip = $('#versions'), on = strip.querySelector('.on'); if (on) strip.scrollLeft = on.offsetLeft - (strip.clientWidth - on.offsetWidth) / 2; }
   $('#historyBtn').onclick = () => {
     const m = modal(`<div class="m-head">Version history <div class="spacer"></div><span class="muted">${p.versions.length} versions</span></div>
       <div class="m-body history-body"><p class="muted">${esc(S.p.projectName)} · Each version keeps its own feedback.</p>
       <div class="history-list">${[...p.versions].reverse().map((v) => `<button class="history-item ${v.id === id ? 'current' : ''}" data-version="${v.id}"><span class="version-pill">V${v.number}</span><span class="history-detail"><strong>${esc(v.name)}</strong><small>${new Date(v.createdAt).toLocaleString()} · ${v.id === id ? S.p.comments.length : v.comments} comment${(v.id === id ? S.p.comments.length : v.comments) === 1 ? '' : 's'}${v.status === 'processing' ? ' · Preparing…' : ''}</small></span><span class="history-state">${v.id === id ? 'Viewing' : v.number === p.versions.length ? 'Latest' : 'Open'}</span></button>`).join('')}</div>
-      </div><div class="m-foot"><button class="btn" data-close>Close</button><div class="spacer"></div><button class="btn primary" data-new>+ New version</button></div>`);
+      ${p.earlierSaves?.length ? `<details class="history-saves"><summary>${p.earlierSaves.length} earlier automatic save${p.earlierSaves.length === 1 ? '' : 's'} of V${p.versionNumber}</summary><div class="history-list">${[...p.earlierSaves].reverse().map((v) => `<button class="history-item" data-version="${v.id}"><span class="history-detail"><strong>${new Date(v.createdAt).toLocaleString()}</strong></span><span class="history-state">Open</span></button>`).join('')}</div></details>` : ''}
+      </div><div class="m-foot"><button class="btn" data-close>Close</button><div class="spacer"></div><button class="btn primary" data-new>${icon('plus', 15)} New version</button></div>`);
     m.el.querySelector('[data-close]').onclick = m.close;
     m.el.querySelector('[data-new]').onclick = () => { m.close(); $('#versionFile').click(); };
     m.el.querySelectorAll('[data-version]').forEach((button) => { button.onclick = async () => { if (button.dataset.version !== id && await canLeave()) { m.close(); location.hash = `#/p/${button.dataset.version}`; } }; });
@@ -1073,7 +1031,7 @@ async function openReview(id, epoch) {
     const button = $('#newVersionBtn');
     S.versionUploading = true; button.disabled = true;
     video.pause();
-    const progress = modal(`<div class="m-head">Uploading new version</div><div class="m-body upload-body"><div class="upload-filename">${esc(file.name)}</div><div class="spinner"></div><p class="muted" role="status" data-progress>Uploading…</p></div>`, 'uploading-modal');
+    const progress = modal(`<div class="m-head">Uploading new version</div><div class="m-body upload-body"><div class="upload-filename">${esc(file.name)}</div>${loader()}<p class="muted" role="status" data-progress>Uploading…</p></div>`, 'uploading-modal');
     try {
       const version = await uploadVideo(file, `/api/projects/${id}/versions`, (percent) => {
         const text = percent === 100 ? 'Preparing version…' : `Uploading ${percent}%`;
@@ -1095,19 +1053,45 @@ async function openReview(id, epoch) {
     if (S.dur) gotoFrame(Math.floor(t * nf + 0.01));
     toast(`Frame rate set to ${nf} fps`);
   };
+  const compare = (otherId) => { video.pause(); openCompare({ ...S.p, place: p.place }, id, { ...services, go: navigate }, otherId).catch((e) => toast(e.message, true)); };
+  const showFolder = (versionId) => api('POST', `/api/projects/${versionId}/reveal`, { what: 'video' }).catch((e) => toast(e.message, true));
+  const writeNote = (f) => { if (p.source) setTab('notes'); gotoFrame(f); S.draft.f = f; renderChip(); renderAttach(); ctext.focus(); };
+
+  // Right-click: a version, a note, the timeline, or the video itself.
+  const onContext = (e) => {
+    const at = { x: e.clientX, y: e.clientY }, chip = e.target.closest('[data-version]'), mark = e.target.closest('.c-item, .tl-mark'), v = chip && p.versions.find((x) => x.id === chip.dataset.version);
+    if (v) return menu(at, [
+      ...(v.id === id ? [] : [{ label: 'Open', icon: 'play', run: () => navigate(`#/p/${v.id}`) }, { label: `Compare with V${p.versionNumber}`, icon: 'compare', run: () => compare(v.id) }]),
+      { label: 'Show in folder', icon: 'folder', run: () => showFolder(v.id) }], { title: `V${v.number} · ${v.name}`, mark: chip });
+    const c = mark && S.p.comments.find((x) => x.id === mark.dataset.id);
+    if (c) return menu(at, [
+      { label: 'Go to this frame', icon: 'play', run: () => select(c) }, { label: 'Edit note', icon: 'edit', run: () => startEdit(c) }, '-',
+      { label: 'Delete note', icon: 'trash', danger: true, run: () => removeComment(c) }], { title: fmtF(c.f), mark });
+    const f = e.target.closest('#track') && S.dur ? Math.min(S.total - 1, Math.floor(ratioOf(e) * S.total)) : curFrame(), onTrack = f !== curFrame();
+    menu(at, [
+      onTrack ? { label: 'Go to this frame', icon: 'play', run: () => gotoFrame(f) } : { label: video.paused ? 'Play' : 'Pause', icon: video.paused ? 'play' : 'pause', key: 'Space', run: togglePlay },
+      { label: 'Add a note here', icon: 'pen', run: () => writeNote(f) },
+      ...(onTrack ? [] : [{ label: 'Draw on this frame', icon: 'sketch', key: 'D', run: () => { if (p.source) setTab('notes'); setDrawMode(true); } }]), '-',
+      ...(p.versions.length > 1 ? [{ label: 'Compare versions', icon: 'compare', run: () => compare() }] : []),
+      { label: 'Version history', icon: 'history', run: () => $('#historyBtn').click() },
+      { label: 'Show in folder', icon: 'folder', run: () => showFolder(id) }], { title: onTrack ? fmtF(f) : S.p.projectName });
+  };
+  root.addEventListener('contextmenu', onContext);
   $('#helpBtn').onclick = showHelp;
   $('#exportBtn').onclick = doExport;
   $('#exportNotesBtn').onclick = doExport;
   if ($('#contextBtn')) $('#contextBtn').onclick = copyContext;
-  if ($('#compareBtn')) $('#compareBtn').onclick = () => { video.pause(); openCompare(S.p, id, services).catch((e) => toast(e.message, true)); };
+  if ($('#compareBtn')) $('#compareBtn').onclick = () => compare();
   $('#settingsBtn').onclick = () => openConnections(services).catch((e) => toast(e.message, true));
   const actions = $('.project-actions');
+  const closeActions = (e) => { if (!actions.contains(e.target)) actions.open = false; };
+  document.addEventListener('pointerdown', closeActions);
   actions.addEventListener('click', (e) => { if (e.target.closest('button')) actions.open = false; });
   actions.addEventListener('keydown', (e) => { if (e.key === 'Escape') { actions.open = false; actions.querySelector('summary').focus(); e.stopPropagation(); } });
   if ($('#linkReviewSource')) $('#linkReviewSource').onclick = () => openSourceProject(services, p.projectId);
-  if ($('#checkpointBtn')) $('#checkpointBtn').onclick = async () => { if (!await canLeave()) return; try { const next = await api('POST', `/api/projects/${id}/checkpoint`, {}); if (next.id === id) toast('No source changes since this checkpoint.'); else location.hash = `#/p/${next.id}`; } catch (e) { toast(e.message, true); } };
+  if ($('#checkpointBtn')) $('#checkpointBtn').onclick = async () => { if (!await canLeave()) return; try { const next = await api('POST', `/api/projects/${id}/checkpoint`, { name: 'Saved version' }); if (next.id !== id) location.hash = `#/p/${next.id}`; else if (next.versionNumber !== p.versionNumber) route(); else toast(`V${p.versionNumber} already has the latest code.`); } catch (e) { toast(e.message, true); } };
   if ($('#finalizeBtn')) $('#finalizeBtn').onclick = async () => {
-    if (!await canLeave() || !confirm('Finalize this saved version and render a video file? This is the only action that starts video encoding.')) return;
+    if (!await canLeave() || !await confirmBox(`Render V${p.versionNumber} to a video file?`, { text: 'This saved version is encoded on this computer. You can keep working while it runs.', action: 'Render video' })) return;
     try { await api('POST', `/api/projects/${id}/finalize`, { render: true }); refreshJobs(); } catch (e) { toast(e.message, true); }
   };
 
@@ -1136,7 +1120,8 @@ async function openReview(id, epoch) {
         `${job.output ? `<a class="btn sm primary" href="${job.output}" download>Download</a>` : ''}${['failed', 'interrupted'].includes(job.status) ? `<button class="btn sm" data-retry="${job.id}">Retry</button>` : ''}${['queued', 'running'].includes(job.status) ? `<button class="btn sm" data-cancel-job="${job.id}">Cancel</button>` : ''}`);
     } else if (S.newer) {
       kind = 'ok';
-      html = card('check', `V${S.newer.number} is ready.`, 'The code changed since this version.', `<button class="btn sm primary" data-result="${S.newer.id}">Open V${S.newer.number}</button>`);
+      const same = S.newer.number === p.versionNumber;
+      html = card('check', same ? `V${S.newer.number} has newer code.` : `V${S.newer.number} is ready.`, same ? '' : 'The code changed since this version.', `<button class="btn sm primary" data-result="${S.newer.id}">${same ? 'Open the latest code' : `Open V${S.newer.number}`}</button>`);
     } else if (S.sent && Date.now() - S.sent.sentAt < 60 * 60 * 1000) {
       kind = 'busy';
       html = card('loop', 'Claude is on it.', `Your notes are in a new Claude Code session${S.sent.model ? ` (${esc(S.sent.model.label)})` : ''}. Press Enter there to start; the new version opens here by itself.`, '<button class="btn sm" data-dismiss>Hide</button>');
@@ -1164,7 +1149,7 @@ async function openReview(id, epoch) {
     });
   }
   async function refreshJobs() {
-    clearTimeout(jobTimer); if (S.dead || !p.source) return;
+    clearTimeout(jobTimer); if (S.dead || !p.source || document.hidden) return; // a tab in the background checks again when it is shown
     try {
       const [jobs, warnings, live] = await Promise.all([api('GET', `/api/projects/${id}/revisions`), api('GET', `/api/projects/${id}/preview-warnings`), api('GET', `/api/projects/${id}/live`)]); if (S.dead) return;
       const warning = $('#previewWarnings'); warning.classList.toggle('hidden', !warnings.missing.length); warning.textContent = warnings.missing.length ? 'Missing source asset: ' + warnings.missing.join(', ') + '. A placeholder is shown. Restore the file and the preview updates.' : '';
@@ -1175,7 +1160,7 @@ async function openReview(id, epoch) {
         const fresh = await api('GET', `/api/projects/${live.latestVersionId}`); if (S.dead) return;
         if (!draftDirty() && !S.editingId && !S.dirty && !S.saving && !S.uploading && !S.drawMode) {
           try { sessionStorage.setItem('vm-preview-time-' + fresh.id, String(S.uiTime)); } catch {}
-          toast(`Code changed — opened V${fresh.versionNumber}.`);
+          toast(fresh.versionNumber === p.versionNumber ? `V${fresh.versionNumber} updated to the latest code.` : `Code changed — opened V${fresh.versionNumber}.`);
           video.pause(); location.hash = `#/p/${fresh.id}`; return;
         }
         S.newer = { id: fresh.id, number: fresh.versionNumber, name: fresh.name };
@@ -1187,7 +1172,9 @@ async function openReview(id, epoch) {
     } catch (e) { if (!S.dead) console.warn(e); }
     if (!S.dead) jobTimer = setTimeout(refreshJobs, 2000);
   }
-  if (p.source) { refreshJobs(); listenJobs(); }
+  // The browser allows six connections per address, shared by all tabs: background tabs give theirs back, or notes cannot save.
+  const onVisible = () => { if (document.hidden) { jobEvents?.close(); jobEvents = null; } else { refreshJobs(); listenJobs(); } };
+  if (p.source) { onVisible(); document.addEventListener('visibilitychange', onVisible); }
 
   // ---------- export ----------
   async function copyContext() {
@@ -1195,13 +1182,34 @@ async function openReview(id, epoch) {
     try { const packet = await api('GET', `/api/projects/${id}/context`); const text = JSON.stringify(packet, null, 2); const m = modal(`<div class="m-head">Targeted revision context</div><div class="m-body connections-body"><p class="muted">Frame/range notes and source locations, with no video export.</p><pre class="context-packet">${esc(text)}</pre></div><div class="m-foot"><button class="btn" data-close>Close</button><div class="spacer"></div><button class="btn primary" data-copy>Copy context</button></div>`); m.el.querySelector('[data-close]').onclick = m.close; m.el.querySelector('[data-copy]').onclick = () => navigator.clipboard.writeText(text).then(() => toast('Revision context copied.')).catch((e) => toast(e.message, true)); } catch (e) { toast(e.message, true); }
   }
 
+  const exportMessage = (dir) => `Review ready: ${dir}/REVIEW.md`;
+  // Notes unchanged since the last export: offer the same message again instead of a second export.
+  async function loadLastExport() {
+    const { last } = await api('GET', `/api/projects/${id}/last-export`).catch(() => ({}));
+    if (S.dead) return;
+    lastExport.forEach((button) => {
+      button.classList.toggle('hidden', !last || S.dirty);
+      if (!last) return;
+      button.innerHTML = `${icon('copy', 14)} Copy last export <small>${esc(new Date(last.at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }))}</small>`;
+      button.title = 'No notes changed since this export. Copies the same message again.';
+      button.onclick = async () => { try { await navigator.clipboard.writeText(exportMessage(last.dir)); toast('Copied. Paste it into Claude.'); } catch { toast('Copy failed. Click the page, then try again.', true); } };
+    });
+  }
+  loadLastExport();
+
+  // Reserves the clipboard while the tap still counts: browsers refuse it by the time a long export has finished.
+  function copyLater(text) {
+    try { return navigator.clipboard.write([new ClipboardItem({ 'text/plain': text.then((t) => new Blob([t], { type: 'text/plain' })) })]).then(() => true, () => false); } catch { return Promise.resolve(false); }
+  }
+
   async function doExport() {
     if (!S.dur) { toast('Video is not loaded yet.'); return; }
-    if (draftDirty() && !confirm('You have an unposted comment. It will NOT be in the export. Continue?')) return;
-    if (!S.p.comments.length && !confirm('No comments yet. Export anyway?')) return;
+    if (draftDirty() && !await confirmBox('Export without the note you are writing?', { text: 'It has not been added, so it will not be in the export.', action: 'Export' })) return;
+    if (!S.p.comments.length && !await confirmBox('Export without any notes?', { action: 'Export' })) return;
+    const message = Promise.withResolvers(), copied = copyLater(message.promise); message.promise.catch(() => {});
     setDrawMode(false);
-    if (!await flush()) { toast('Save failed. Try exporting again after your review is saved.', true); return; }
-    const m = modal(`<div class="m-head">Exporting review</div><div class="m-body" style="width:440px;max-width:90vw"><div class="spinner"></div><div id="expText" style="text-align:center" class="muted">Preparing…</div></div>`);
+    if (!await flush()) { message.reject(); toast('Save failed. Try exporting again after your review is saved.', true); return; }
+    const m = modal(`<div class="m-head">Exporting review</div><div class="m-body" style="width:440px;max-width:90vw">${loader()}<div id="expText" style="text-align:center" class="muted">Preparing…</div></div>`);
     try {
       // Code projects have no video file: the server captures the few frames that carry drawings.
       const grabFrame = p.source ? async (f) => {
@@ -1215,7 +1223,7 @@ async function openReview(id, epoch) {
       });
       m.el.querySelector('#expText').textContent = 'Saving files…';
       const res = await api('POST', `/api/projects/${id}/export`, pkg);
-      const msg = `Review ready: ${res.dir}/REVIEW.md`;
+      const msg = exportMessage(res.dir); loadLastExport();
       m.el.querySelector('.modal').innerHTML = `
         <div class="m-head">${icon('check', 16)} Export ready</div>
         <div class="m-body" style="width:560px;max-width:90vw">
@@ -1226,8 +1234,9 @@ async function openReview(id, epoch) {
           <div class="export-path">${esc(msg)}</div>
         </div>
         <div class="m-foot"><button class="btn" data-a="open">Open folder</button><div class="spacer"></div><button class="btn" data-a="close">Close</button><button class="btn primary" data-a="copy">Copy message</button></div>`;
-      const copy = async (quiet) => { try { await navigator.clipboard.writeText(msg); toast('Copied. Paste it into Claude.'); } catch { if (!quiet) toast('Copy failed. Select the text and press ' + MOD + '+C.', true); } };
-      copy(true);
+      const copy = async (quiet) => { try { await navigator.clipboard.writeText(msg); toast('Copied. Paste it into Claude.'); } catch { toast(quiet ? 'Exported. Tap Copy message to copy it.' : 'Copy failed. Select the text and copy it.', !quiet); } };
+      message.resolve(msg);
+      copied.then((ok) => (ok ? toast('Copied. Paste it into Claude.') : copy(true)));
       m.el.onclick = (e) => {
         const a = e.target.closest('[data-a]')?.dataset.a;
         if (a === 'copy') copy();
@@ -1235,7 +1244,7 @@ async function openReview(id, epoch) {
         if (a === 'open') api('POST', `/api/projects/${id}/open-folder`, { dir: res.dir }).catch(() => {});
       };
     } catch (e) {
-      m.close();
+      message.reject(); m.close();
       toast('Export failed: ' + e.message, true);
     }
   }
@@ -1243,12 +1252,17 @@ async function openReview(id, epoch) {
   function showHelp() {
     const row = (k, d) => `<div>${k.map((x) => `<kbd>${x}</kbd>`).join(' ')}</div><div>${d}</div>`;
     const m = modal(`<div class="m-head">Keyboard shortcuts</div><div class="m-body"><div class="keys">
+      <h4>Everywhere</h4>
+      ${row([MOD, 'K'], 'Search videos, folders and actions')}${row(['Hold card'], 'Select videos in the library')}
       <h4>Playback</h4>
       ${row(['Space'], 'Play / pause')}${row(['←', '→'], 'Previous / next frame')}${row(['Shift', '←/→'], 'Jump 10 frames')}
-      ${row(['J', 'L'], 'Back / forward 1 second')}${row(['Home', 'End'], 'Start / end')}${row(['M'], 'Mute')}
+      ${row(['J', 'L'], 'Back / forward 1 second')}${row(['Hold picture'], 'Play at double speed')}${row(['Home', 'End'], 'Start / end')}${row(['M'], 'Mute')}
       <h4>Comments</h4>
       ${row(['C'], 'Write a note (pauses)')}${row(['R'], 'Start / stop dictation')}${row(['Enter'], 'Add note')}${row(['Shift', 'Enter'], 'New line')}
       ${row(['I', 'O'], 'Set range in / out')}${row([MOD, 'V'], 'Paste a reference image')}${row(['Esc'], 'Leave text box / exit drawing')}
+      <h4>Captions</h4>
+      ${row(['Double-click'], 'Type on the video')}${row(['←', '→', '↑', '↓'], 'Move the selected lines (Shift: 10 pixels)')}${row(['PgUp', 'PgDn'], 'Previous / next block or shot')}
+      ${row(['Delete'], 'Delete the selected lines')}${row([MOD, 'Z'], 'Undo')}${row([MOD, 'S'], 'Save as a new version')}
       <h4>Drawing</h4>
       ${row(['D'], 'Draw on the current frame')}${row(['S'], 'Open sketch pad')}
       ${row(['V'], 'Select & move a mark (drag it)')}${row(['Delete'], 'Delete selected mark')}
@@ -1262,6 +1276,7 @@ async function openReview(id, epoch) {
   // ---------- keyboard ----------
   const onKey = (e) => {
     if (document.querySelector('.modal-back')) return;
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); search(); return; }
     if (capEditor?.onKey(e)) return;
     const t = e.target;
     const typing = t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable;
@@ -1303,25 +1318,29 @@ async function openReview(id, epoch) {
   cleanup = () => {
     S.dead = true;
     capEditor?.destroy();
-    clearTimeout(jobTimer); jobEvents?.close(); cancelAnimationFrame(pointerFrame); dictation.destroy(); if (video.destroy) video.destroy();
+    clearTimeout(jobTimer); jobEvents?.close(); cancelAnimationFrame(pointerFrame); dictation.destroy(); if (video.park) video.park();
     flush();
     ro.disconnect();
-    document.removeEventListener('keydown', onKey);
+    document.removeEventListener('keydown', onKey); document.removeEventListener('visibilitychange', onVisible);
     document.removeEventListener('paste', onPaste);
     window.removeEventListener('beforeunload', onUnload);
     window.removeEventListener('dragover', stopDrop); window.removeEventListener('drop', stopDrop);
+    endFast(); window.removeEventListener('pointerup', releaseFast); window.removeEventListener('pointercancel', releaseFast);
+    document.removeEventListener('pointerdown', closeActions); root.removeEventListener('contextmenu', onContext);
     video.pause(); video.removeAttribute('src'); video.load();
   };
 
   // ---------- captions tab ----------
-  const notesParts = () => ['#list', '#composer', '.send-bar', '#filters', '#count', '#agentStrip'].map((q) => $(q)).filter(Boolean);
+  const notesParts = () => ['#list', '#composer', '.send-bar', '#filters', '#count', '#notesBtn', '#agentStrip'].map((q) => $(q)).filter(Boolean);
   async function setTab(tab) {
     $('#panelTabs')?.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
     try { sessionStorage.setItem('vm-panel-tab', tab); } catch { /* storage blocked */ }
     if (tab === 'captions') {
-      if (!capEditor) capEditor = createCaptionEditor({ id, media: video, api, toast, esc, icon, mod: MOD,
+      showNotes(true);
+      if (!capEditor) capEditor = (p.source.engine === 'hyperframes' ? createColdOpenEditor : createCaptionEditor)({ id, media: video, api, toast, esc, icon, mod: MOD,
         panelHost: $('#panel'), frame, trackHost: $('.deck'), fps: () => S.fps, duration: () => S.dur, curFrame, gotoFrame,
         playing: () => S.playing, compWidth: () => video.videoWidth || S.vw,
+        title: p.projectName, version: p.versionNumber, fit: layout, onBack: () => $('#back').click(), onNote: (write) => { if (write) writeNote(curFrame()); else setTab('notes'); },
         onSaved: (v) => { S.capSaved = true; location.hash = `#/p/${v.id}`; } });
       notesParts().forEach((el) => el.classList.add('cap-hide'));
       await capEditor.open();
@@ -1331,9 +1350,18 @@ async function openReview(id, epoch) {
     }
   }
   $('#panelTabs')?.addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) setTab(b.dataset.tab); });
+  showNotes(S.vw > S.vh);
   if (p.source) { let t = 'notes'; try { t = sessionStorage.getItem('vm-panel-tab') || 'notes'; } catch { /* storage blocked */ } if (t === 'captions') setTab('captions'); }
 
+  setComposing(false);
+  if (unfinished) {
+    S.draft = { ...newDraft(), ...unfinished.draft }; ctext.value = unfinished.text;
+    if (S.p.comments.some((c) => c.id === unfinished.editingId)) S.editingId = unfinished.editingId;
+    if (S.draft.f != null) try { sessionStorage.setItem('vm-preview-time-' + id, String((S.draft.f + 0.5) / S.fps)); } catch { /* storage blocked */ } // opens on its frame
+    setComposing(true); toast('The note you were writing is back.');
+  }
   renderList(); renderComposer(); layout();
+  if (kept) save();
 }
 
 // ---------------- Sketch pad modal ----------------
@@ -1389,10 +1417,10 @@ function openSketch(initial, videoAspect, onSave) {
   };
   const ro = new ResizeObserver(fit); ro.observe(stageEl);
   const close = () => { ro.disconnect(); document.removeEventListener('keydown', onKey, true); m.close(); };
-  const cancel = () => { if (JSON.stringify(sk) !== startJson && !confirm('Discard changes to this sketch?')) return; close(); };
+  const cancel = async () => { if (JSON.stringify(sk) !== startJson && !await confirmBox('Discard changes to this sketch?', { action: 'Discard', danger: true })) return; close(); };
   const onKey = (e) => {
     const t = e.target;
-    if (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT') return;
+    if (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || t.closest?.('.confirm-modal')) return;
     e.stopPropagation();
     if (e.key === 'Escape') { e.preventDefault(); cancel(); return; }
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); save(); return; }

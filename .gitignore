@@ -7,3 +7,10 @@ local-settings.json
 .DS_Store
 jobs/
 Sample Videos/
+caption-templates.json
+recent.json
+library-plan.json
+.server.json
+.library-migration.json
+VibeMotion Library/
+._*

@@ -8,13 +8,13 @@ const WINDOWS_SCRIPT = 'Add-Type -AssemblyName System.Windows.Forms; $dialog = N
 
 function createFolderPicker({ platform = process.platform, run = runFile } = {}) {
   let active = false;
-  return async function chooseFolder() {
+  return async function chooseFolder(prompt = 'Choose a folder containing your motion projects') {
     if (active) throw fail('A folder chooser is already open. Finish or cancel it first.', 409);
     active = true;
     try {
       let result;
-      if (platform === 'darwin') result = await run('osascript', ['-e', MAC_SCRIPT]);
-      else if (platform === 'win32') result = await run('powershell.exe', ['-NoProfile', '-STA', '-EncodedCommand', Buffer.from(WINDOWS_SCRIPT, 'utf16le').toString('base64')], { windowsHide: true });
+      if (platform === 'darwin') result = await run('osascript', ['-e', MAC_SCRIPT.replace('Choose a folder containing your motion projects', prompt)]);
+      else if (platform === 'win32') result = await run('powershell.exe', ['-NoProfile', '-STA', '-EncodedCommand', Buffer.from(WINDOWS_SCRIPT.replace('Choose a folder containing your motion projects', prompt).replace('ShowNewFolderButton = $false', 'ShowNewFolderButton = $true'), 'utf16le').toString('base64')], { windowsHide: true });
       else {
         try { result = await run('zenity', ['--file-selection', '--directory', '--title=Choose a folder containing your motion projects']); }
         catch (e) { if (e.code !== 'ENOENT') throw e; result = await run('kdialog', ['--getexistingdirectory', '.', '--title', 'Choose a folder containing your motion projects']); }

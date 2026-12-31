@@ -51,9 +51,8 @@ function validateDoc(doc) {
   return P;
 }
 
-function createCaptions({ dataDir, library, sources }) {
-  const objectsDir = path.join(dataDir, 'source-objects');
-  const templatesFile = path.join(dataDir, 'caption-templates.json');
+function createCaptions({ library, sources }) {
+  const { storage } = library;
 
   async function locate(id) {
     const { meta, snapshot } = await sources.manifest(id);
@@ -63,7 +62,7 @@ function createCaptions({ dataDir, library, sources }) {
   async function read(id) {
     const { file } = await locate(id);
     if (!file) throw fail('This project has no src/captions.json. Caption editing needs a project built with the caption renderer.', 404);
-    const text = await fsp.readFile(path.join(objectsDir, file.hash), 'utf8');
+    const text = await fsp.readFile(path.join(storage.objects, file.hash), 'utf8');
     return { path: file.path, hash: file.hash, doc: JSON.parse(text) };
   }
   async function save(id, input) {
@@ -89,20 +88,20 @@ function createCaptions({ dataDir, library, sources }) {
     } catch (e) { reason = reason || 'Could not write the project folder: ' + e.message; }
     // Otherwise: this version's files with the new captions.json. Only a JSON file changes, so no rebuild is needed.
     const hash = sha(Buffer.from(text));
-    await fsp.mkdir(objectsDir, { recursive: true });
-    await fsp.writeFile(path.join(objectsDir, hash), text, { flag: 'wx' }).catch((e) => { if (e.code !== 'EEXIST') throw e; });
+    await fsp.mkdir(storage.objects, { recursive: true });
+    await fsp.writeFile(path.join(storage.objects, hash), text, { flag: 'wx' }).catch((e) => { if (e.code !== 'EEXIST') throw e; });
     const files = snapshot.files.map((f) => (f.path === file.path ? { path: f.path, hash, size: Buffer.byteLength(text) } : f));
     const fingerprint = createHash('sha256').update(JSON.stringify(files)).digest('hex');
     const version = await sources.addVersion({ ...meta.source }, { files, fingerprint }, name, detail.projectId);
     return { version, wroteSource: false, reason };
   }
   async function readTemplates() {
-    try { const t = JSON.parse(await fsp.readFile(templatesFile, 'utf8')); return Array.isArray(t) ? t : []; } catch { return []; }
+    try { const t = JSON.parse(await fsp.readFile(storage.templates, 'utf8')); return Array.isArray(t) ? t : []; } catch { return []; }
   }
   async function saveTemplates(list) {
     if (!Array.isArray(list) || list.length > 500) throw fail('Templates must be a list.');
     const ok = list.filter((t) => t && typeof t.name === 'string' && Array.isArray(t.slots) && t.slots.filter((s) => s && s.role === 'hero').length === 1);
-    await writeJson(templatesFile, ok);
+    await writeJson(storage.templates, ok);
     return ok;
   }
   return { read, save, readTemplates, saveTemplates };

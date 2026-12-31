@@ -2,16 +2,27 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0B0B0C">
   <title>VibeMotion</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@500&display=swap" rel="stylesheet">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M4 4h16v16H4z' fill='%234C63FF'/><path d='M10 8l6 4-6 4z' fill='white'/></svg>">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'><path d='M13 8l28 16-28 16z' fill='%234C63FF' stroke='%234C63FF' stroke-width='6' stroke-linejoin='round'/></svg>">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <div id="root"></div>
+  <div id="busy" aria-hidden="true"></div>
   <div id="toasts"></div>
+  <div id="boot" role="status">
+    <div class="scrub-word"><span>VibeMotion</span><div aria-hidden="true"><b>VibeMotion</b></div><i></i></div>
+  </div>
+  <script>
+    // The opening plays once per tab. A reload only shows it when loading is slow.
+    try { if (sessionStorage.getItem('vm-booted')) document.getElementById('boot').className = 'quick'; } catch (e) { /* storage blocked */ }
+  </script>
   <script type="module" src="app.js"></script>
 </body>
 </html>

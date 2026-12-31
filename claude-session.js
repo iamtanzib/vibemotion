@@ -80,7 +80,7 @@ function openUrl(url) {
   spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true }).on('error', () => {}).unref();
 }
 
-function createClaudeSessions({ library, sources, getBaseUrl, dataDir, home = os.homedir(), open = openUrl, capture = captureRevisionFrames }) {
+function createClaudeSessions({ library, sources, getBaseUrl, home = os.homedir(), open = openUrl, capture = captureRevisionFrames }) {
   const watchers = new Map(); // sourceRoot -> { watcher, timer, projectId }
   const pending = new Map(); // projectId -> { sentAt, baseVersionId, model }
 
@@ -133,7 +133,7 @@ function createClaudeSessions({ library, sources, getBaseUrl, dataDir, home = os
     const refs = {};
     for (const n of notes) for (const [i, ref] of (n.refs || []).entries()) {
       const name = `ref-${n.id.replace(/[^a-z0-9-]/gi, '')}-${i}${path.extname(ref)}`;
-      await fsp.copyFile(path.join(dataDir, 'projects', id, 'assets', path.basename(ref)), path.join(dir, name)).then(() => { (refs[n.id] ||= []).push(`${relDir}/${name}`); }, () => {});
+      await fsp.copyFile(path.join(await library.dirOf(id), 'assets', path.basename(ref)), path.join(dir, name)).then(() => { (refs[n.id] ||= []).push(`${relDir}/${name}`); }, () => {});
     }
     for (const n of notes) if (n.sketch) await fsp.writeFile(path.join(dir, `sketch-${n.id.replace(/[^a-z0-9-]/gi, '')}.json`), JSON.stringify(n.sketch));
     let frames = [];

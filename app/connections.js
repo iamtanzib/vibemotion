@@ -1,3 +1,5 @@
+import { confirmBox } from './ui.js';
+
 export function previewPrompt(folder = '/absolute/path/to/my-video-project') {
   return `Work on the editable Remotion or HyperFrames project in "${folder}". Keep the source code and all assets in that folder, with its dependencies installed.
 
@@ -17,27 +19,70 @@ function wirePrompt(dialog, toast) {
 }
 
 export function openPreviewGuide({ modal, esc, toast }, folder) {
-  const m = modal(`<div class="m-head"><div><span class="eyebrow">SOURCE → PREVIEW → REVISION</span><h2>Preview without exporting a video</h2></div></div><div class="m-body connections-body">
-    <ol class="guide-steps"><li><strong>Start with the project folder</strong><p>Use the editable Remotion project or HyperFrames folder containing index.html. An MP4 alone cannot update when Claude changes code.</p></li><li><strong>Open it in VibeMotion</strong><p>Choose <b>Open source project</b> on the home screen. Play, scrub, and compare the live composition. Project dependencies must be installed.</p></li><li><strong>Make a revision</strong><p>Post feedback with Claude connected, or let Claude edit the original folder and choose <b>Project actions → Refresh source</b>. Each new version preserves the previous one.</p></li></ol>
+  const m = modal(`<div class="m-head"><div><h2>Preview without exporting a video</h2></div></div><div class="m-body connections-body">
+    <ol class="guide-steps"><li><strong>Start with the project folder</strong><p>Use the editable Remotion project or HyperFrames folder containing index.html. An MP4 alone cannot update when Claude changes code.</p></li><li><strong>Open it in VibeMotion</strong><p>Choose <b>Open source project</b> on the home screen. Play, scrub, and compare the live composition. Project dependencies must be installed.</p></li><li><strong>Make a revision</strong><p>Post feedback with Claude connected, or let Claude edit the original folder and choose <b>More → Save code as new version</b>. Each new version preserves the previous one.</p></li></ol>
     <div class="prompt-heading"><h3>Tell Claude this</h3><button class="btn sm" data-copy-prompt>Copy instructions</button></div><textarea class="preview-prompt" data-preview-prompt readonly aria-label="Instructions for Claude">${esc(previewPrompt(folder))}</textarea><p class="muted">Keep VibeMotion running while using its Claude tools. Only Finalize & Render exports a video.</p></div><div class="m-foot"><button class="btn primary" data-close>Got it</button></div>`);
   m.el.querySelector('[data-close]').onclick = m.close; wirePrompt(m.el, toast);
 }
 
+// Opens the computer's folder chooser. Returns the folder that will hold the library, or the chosen folder itself.
+export async function chooseLocation({ api }, kind = 'folder') {
+  const result = await api('POST', '/api/library/browse', { kind });
+  return result.cancelled ? null : result.path;
+}
+
+function wireLocations(box, { api, esc, toast }, state) {
+  const row = (name, title, path, buttons) => `<div class="place-row"><div><strong>${title}</strong><small>${esc(path)}</small></div>${buttons.map(([act, label]) => `<button class="btn sm" data-place="${name}" data-do="${act}">${label}</button>`).join('')}</div>`;
+  const size = (bytes) => (bytes < 1e9 ? `${Math.round(bytes / 1e6)} MB` : `${(bytes / 1e9).toFixed(1)} GB`);
+  const phoneRow = () => { const { files, bytes, limitBytes } = state.phoneCopies || {}; return state.phoneCopies ? row('phone', 'Phone copies', files ? `${files} small file${files === 1 ? '' : 's'}, ${size(bytes)} of ${size(limitBytes)}. Old ones are removed by themselves.` : 'None yet. Made when a phone opens a video.', files ? [['open', 'Open'], ['clear', 'Clear']] : []) : ''; };
+  const draw = () => {
+    box.innerHTML = (state.organized
+      ? row('libraryDir', 'Library', state.error || state.root, [['open', 'Open'], ['pick', 'Change…']])
+        + row('rendersDir', 'Finished renders', state.rendersDir || 'In each video’s Renders folder', [...(state.rendersDir ? [['reset', 'Reset']] : []), ['pick', 'Change…']])
+        + row('cacheDir', 'Cache', state.customCache ? state.cacheDir : 'In the library’s System folder', [...(state.customCache ? [['reset', 'Reset']] : []), ['pick', 'Change…']])
+        + (state.canUndo ? '<button class="link" data-do="undo">Undo library setup</button>' : '')
+      : `<p class="muted">Everything is saved in ${esc(state.root)}. Organize your library to choose another folder and give every client their own.</p><a class="btn sm" href="#/organize">Organize library</a>`) + phoneRow();
+  };
+  box.onclick = async (e) => {
+    const button = e.target.closest('[data-do]'); if (!button || button.disabled) return;
+    const { do: act, place } = button.dataset;
+    if (act === 'open') { api('POST', '/api/library/reveal', place === 'phone' ? { what: 'phone' } : {}).catch((err) => toast(err.message, true)); return; }
+    if (act === 'undo' && !await confirmBox('Undo the library setup?', { text: 'Every file goes back to where it was before the library was organized.', action: 'Undo setup' })) return;
+    box.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    const label = button.textContent; button.textContent = 'Working…';
+    try {
+      let next;
+      if (act === 'undo') next = await api('POST', '/api/library/undo', {});
+      else if (act === 'clear') next = await api('POST', '/api/library/phone-copies/clear', {});
+      else {
+        const dir = act === 'reset' ? '' : await chooseLocation({ api }, place === 'libraryDir' ? 'library' : 'folder');
+        if (dir === null || (place === 'libraryDir' && !await confirmBox('Use this folder for your library?', { text: `${dir}. If it is new, everything moves there. That can take a while on another drive.`, action: 'Use folder' }))) { button.textContent = label; draw(); return; }
+        next = await api('PUT', '/api/library/locations', { [place]: dir });
+      }
+      state = next; toast(next.keptOld ? `Done. The old copy is still in ${next.keptOld}.` : 'Done.');
+    } catch (err) { toast(err.message, true); }
+    draw();
+  };
+  draw();
+}
+
 export async function openConnections({ api, esc, modal, toast }) {
-  const settings = await api('GET', '/api/settings');
-  const m = modal(`<div class="m-head"><div><span class="eyebrow">Settings</span><h2>Dictation and Claude</h2></div></div><div class="m-body connections-body">
-    <section class="setup-section"><div class="setup-heading"><span class="step-number">1</span><div><h3>Clear dictation with Whisper</h3><p>Words appear live while you talk. With a key, Whisper replaces them with a cleaner transcript when you stop.</p></div></div>
+  const [settings, places] = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/library')]);
+  const m = modal(`<div class="m-head"><div><h2>Settings</h2></div></div><div class="m-body connections-body">
+    <section class="setup-section"><div class="setup-heading"><div><h3>Where files are saved</h3></div></div><div data-places></div></section>
+    <section class="setup-section"><div class="setup-heading"><div><h3>Clear dictation with Whisper</h3><p>Words appear live while you talk. With a key, Whisper replaces them with a cleaner transcript when you stop.</p></div></div>
     <label class="field-label">Provider<select name="provider"><option value="groq" ${settings.provider === 'groq' ? 'selected' : ''}>Groq Whisper (free tier)</option><option value="openai" ${settings.provider === 'openai' ? 'selected' : ''}>OpenAI transcription</option></select></label>
     <label class="field-label">Groq API key<input type="password" name="groqKey" autocomplete="off" placeholder="${settings.groqConfigured ? 'Saved — leave blank to keep' : 'gsk_…'}"></label>
     <label class="field-label">OpenAI API key<input type="password" name="openaiKey" autocomplete="off" placeholder="${settings.openaiConfigured ? 'Saved — leave blank to keep' : 'sk-…'}"></label>
     <p class="muted"><a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">Get a Groq key</a> · <a href="https://platform.openai.com/api-keys" target="_blank" rel="noreferrer">Get an OpenAI key</a>. Keys stay on this computer. Audio goes only to the provider you pick.</p></section>
-    <section class="setup-section"><div class="setup-heading"><span class="step-number">2</span><div><h3>Claude Code tools</h3><p>Optional. Lets Claude register new video projects here and save versions as it works.</p></div></div>
+    <section class="setup-section"><div class="setup-heading"><div><h3>Claude Code tools</h3><p>Optional. Lets Claude add videos to the right client folder, sort the library, and save versions as it works.</p></div></div>
     <div class="c-row"><button class="btn sm" data-desktop>Connect Claude Desktop</button><button class="btn sm" data-code>Connect Claude Code</button></div>
     <p class="connection-notice hidden" data-integration role="status"></p>
     <details class="prompt-details"><summary>What to tell Claude when starting a new video</summary><div class="prompt-heading"><h3>Paste into Claude</h3><button class="btn sm" data-copy-prompt>Copy</button></div><textarea class="preview-prompt" data-preview-prompt readonly aria-label="Instructions for Claude">${esc(previewPrompt())}</textarea></details></section>
     <div class="form-error" role="alert"></div>
-    </div><div class="m-foot"><button class="btn ghost" data-close>Cancel</button><div class="spacer"></div><button class="btn primary" data-save>Save</button></div>`);
+    </div><div class="m-foot"><div class="spacer"></div><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Save</button></div>`);
   const error = (e) => { m.el.querySelector('.form-error').textContent = e.message; };
+  wireLocations(m.el.querySelector('[data-places]'), { api, esc, toast }, places);
   m.el.querySelector('[data-close]').onclick = m.close;
   for (const kind of ['desktop', 'code']) m.el.querySelector(`[data-${kind}]`).onclick = async (e) => {
     e.target.disabled = true;
@@ -71,7 +116,8 @@ export function wireDictation(button, textarea, { toast, live, state }) {
     text = text.trim(); if (!text || dead) return;
     const v = textarea.value.replace(/\s+$/, '');
     textarea.value = v + (v ? ' ' : '') + text.charAt(0).toUpperCase() + text.slice(1);
-    textarea.dispatchEvent(new Event('input')); textarea.focus(); textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    textarea.dispatchEvent(new Event('input')); if (matchMedia('(hover: none)').matches) return; // no keyboard over the video after speaking
+    textarea.focus(); textarea.setSelectionRange(textarea.value.length, textarea.value.length);
   };
   const render = () => {
     button.classList.toggle('recording', active); button.disabled = busy;
@@ -145,16 +191,16 @@ export function wireDictation(button, textarea, { toast, live, state }) {
   return { stop, toggle: () => button.click(), destroy: () => { dead = true; active = false; if (recorder?.state === 'recording') recorder.stop(); cleanup(); } };
 }
 
-export function openSourceProject({ api, esc, modal, toast }, projectId) {
-  const m = modal(`<div class="m-head"><div><span class="eyebrow">Open project</span><h2>Pick your video’s folder</h2></div></div><div class="m-body connections-body source-import-body">
-    <div class="folder-drop"><span class="folder-symbol" aria-hidden="true"><svg width="40" height="34" viewBox="0 0 24 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M2 17V3a1 1 0 0 1 1-1h6l3 3h9a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1Z"/><path d="M2 7h20"/></svg></span><strong>Start with any folder containing your project</strong><p>We’ll find Remotion and HyperFrames projects inside it, including nested folders.</p><button class="btn primary" data-browse>Browse folders…</button><small>Your files stay on this computer.</small></div>
+export function openSourceProject({ api, esc, modal, toast }, projectId, place = []) {
+  const m = modal(`<div class="m-head"><div><h2>Pick your video’s folder</h2></div></div><div class="m-body connections-body source-import-body">
+    <div class="folder-drop"><span class="folder mini" aria-hidden="true"><svg class="folder-back" viewBox="0 0 200 148"><path d="M0 18A14 14 0 0114 4H62C68 4 72 6 76 10L82 16C86 20 90 22 96 22H186A14 14 0 01200 36V134A14 14 0 01186 148H14A14 14 0 010 134Z"/></svg><span class="papers"><i></i><i></i></span><span class="folder-front"></span></span><strong>Start with any folder containing your project</strong>${place.length ? `<p>It will be added to ${esc(place.join(' › '))}.</p>` : ''}<p>We’ll find Remotion and HyperFrames projects inside it, including nested folders.</p><button class="btn primary" data-browse>Browse folders…</button><small>Your files stay on this computer.</small></div>
     <div class="discovery-status" data-status role="status" aria-live="polite"></div><div class="discovered-projects" data-projects></div>
     <label class="field-label hidden" data-compositions-label>Video to preview<select data-compositions aria-label="Video to preview"></select></label>
     <label class="field-label hidden" data-title-label>Project title<input name="name" placeholder="Use the detected project name"></label>
     <details class="manual-folder"><summary>Enter a folder location instead</summary><div class="folder-path-row"><input name="path" aria-label="Folder location" placeholder="Paste a folder location" spellcheck="false"><button class="btn" data-find>Find projects</button></div><p class="muted">You can paste the main folder. We’ll look inside it for the project.</p></details>
     <details class="source-options"><summary>Advanced options</summary><label class="field-label">Engine<select name="engine"><option value="auto">Detect automatically</option><option value="remotion">Remotion</option><option value="hyperframes">HyperFrames</option></select></label><label class="field-label">Composition ID override (Remotion)<input name="compositionId" placeholder="Only needed if automatic detection fails"></label></details>
     <p class="source-import-note muted">Opening a project saves a version and plays it live from code. Every later change becomes a new version you can compare or go back to.</p><div class="form-error" role="alert"></div>
-    </div><div class="m-foot"><button class="btn" data-close>Cancel</button><div class="spacer"></div><button class="btn primary" data-import disabled>Open live preview</button></div>`);
+    </div><div class="m-foot"><div class="spacer"></div><button class="btn" data-close>Cancel</button><button class="btn primary" data-import disabled>Open live preview</button></div>`);
   const find = (selector) => m.el.querySelector(selector);
   const browse = find('[data-browse]'), importButton = find('[data-import]'), search = find('[data-find]'), status = find('[data-status]'), error = find('.form-error');
   let projects = [], selected = null, busy = false;
@@ -196,7 +242,7 @@ export function openSourceProject({ api, esc, modal, toast }, projectId) {
     try {
       const engine = find('[name="engine"]').value;
       const values = { path: selected.path, engine: engine === 'auto' ? selected.engine : engine, name: find('[name="name"]').value.trim(), compositionId: find('[name="compositionId"]').value.trim() || find('[data-compositions]').value || selected.compositionId };
-      if (projectId) values.projectId = projectId;
+      if (projectId) values.projectId = projectId; else if (place.length) values.place = place;
       const project = await api('POST', '/api/source-projects', values);
       if (m.el.isConnected) { m.close(); location.hash = `#/p/${project.id}`; }
     } catch (e) { if (m.el.isConnected) { error.textContent = e.message; if (/composition/i.test(e.message)) find('.source-options').open = true; } }

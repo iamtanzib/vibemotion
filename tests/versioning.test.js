@@ -138,4 +138,16 @@ test('project versioning preserves legacy data, isolates reviews, and survives r
     await request('/api/projects/legacy-second', 'GET', undefined, 404);
     assert.equal(await fs.readFile(path.join(exportDir, 'REVIEW.md'), 'utf8'), '# Review');
   });
+
+  await t.test('preview footage is answered in short parts', async () => {
+    // Preview footage goes out in short parts, so six clips never keep the audio waiting for a free connection.
+    const film = path.join(dir, 'film'), size = 1024 * 1024 + 10; await fs.mkdir(film);
+    await fs.writeFile(path.join(film, 'index.html'), '<html><head></head><body><div data-composition-id="main" data-width="100" data-height="100" data-duration="1"></div></body></html>');
+    await fs.writeFile(path.join(film, 'clip.mp4'), Buffer.alloc(size, 7));
+    const code = await request('/api/source-projects', 'POST', { path: film, engine: 'hyperframes', name: 'Film' });
+    const part = async (range) => { const r = await fetch(`${base}/preview/${code.id}/files/clip.mp4`, { headers: { Range: range } }); return [r.status, r.headers.get('content-range'), (await r.arrayBuffer()).byteLength]; };
+    assert.deepEqual(await part('bytes=0-'), [206, `bytes 0-1048575/${size}`, 1048576]);
+    assert.deepEqual(await part('bytes=1048576-'), [206, `bytes 1048576-${size - 1}/${size}`, 10]);
+    assert.deepEqual(await part(`bytes=0-${size - 1}`), [206, `bytes 0-${size - 1}/${size}`, size]);
+  });
 });

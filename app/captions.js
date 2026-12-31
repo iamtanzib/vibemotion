@@ -4,6 +4,7 @@
 // "More options". On the video: drag a line to move it (snaps to the centre and to the other lines), drag a corner to
 // resize, double-click to edit the text. Every change shows live in the preview (no rebuild); Save makes a new version
 // and writes src/captions.json back to the project folder.
+import { confirmBox, promptBox, loader } from './ui.js';
 import { BUILTIN, applyTemplate, captureTemplate, mergeNext, newBlock, readingOrder, renameWord, splitBlock, wordsText } from './caption-templates.js';
 
 const FONTS = ['Inter Tight', 'Inter', 'Instrument Serif'];
@@ -98,7 +99,7 @@ export function createCaptionEditor(o) {
 
   // ---------- load / save ----------
   async function load() {
-    E.loading = true; panel.innerHTML = '<div class="cap-empty"><div class="spinner"></div>Loading captions…</div>';
+    E.loading = true; panel.innerHTML = '<div class="cap-empty">' + loader('Loading captions') + '</div>';
     try {
       const [r, tpl] = await Promise.all([api('GET', `/api/projects/${id}/captions`), api('GET', '/api/caption-templates').catch(() => [])]);
       await loadFonts();
@@ -276,7 +277,7 @@ export function createCaptionEditor(o) {
     for (let i = first + 1; i <= last; i++) if (W[i].s >= now - 0.5 / fps()) return i;
     throw new Error('Move the playhead to the word where the new caption should start.');
   }
-  panel.addEventListener('click', (ev) => {
+  panel.addEventListener('click', async (ev) => {
     const t = ev.target;
     if (t.closest('#capSave')) return save();
     if (t.closest('#capUndo')) return undo();
@@ -315,7 +316,7 @@ export function createCaptionEditor(o) {
     if (act === 'split') edit(() => { const nb = splitBlock(E.doc, b.id, splitWord(b)); E.block = nb.id; E.el = null; E.word = null; E.wordEnd = null; });
     if (act === 'merge') edit(() => mergeNext(E.doc, b.id));
     if (act === 'dup') edit(() => { const nb = clone(b); nb.id = String(1 + Math.max(0, ...E.doc.blocks.map((x) => parseInt(x.id, 10) || 0))); nb.track = (b.track || 0) === 0 ? 1 : 0; E.doc.blocks.push(nb); E.block = nb.id; });
-    if (act === 'del') { if (confirm('Delete this caption? You can undo it.')) edit(() => { E.doc.blocks = E.doc.blocks.filter((x) => x !== b); E.block = null; E.el = null; }); }
+    if (act === 'del') { if (await confirmBox('Delete this caption?', { text: 'You can undo it.', action: 'Delete', danger: true })) edit(() => { E.doc.blocks = E.doc.blocks.filter((x) => x !== b); E.block = null; E.el = null; }); }
     if (act === 'addLine') edit(() => { const ids = new Set(b.els.map((x) => x.id)); let n = 1; while (ids.has('line' + n)) n++; const w0 = b.els[0].words;
       const low = Math.max(...b.els.map((x) => x.y + x.size / 2));
       b.els.push({ id: 'line' + n, role: 'lead', text: 'new line', textLocked: true, words: [...w0], font: 'Inter Tight', weight: 400, size: 62, track: -0.04, color: 'white', case: 'none', box: 'none', anchor: 'center', x: 540, y: Math.round(low + 50), z: b.els.length });
@@ -325,10 +326,10 @@ export function createCaptionEditor(o) {
     if (act === 'centre') edit(() => { const xs = b.els.map((e) => { const { w } = measure(e); const l = e.x - w * { left: 0, center: 0.5, right: 1 }[e.anchor]; return [l, l + w]; });
       const dx = 540 - (Math.min(...xs.map((v) => v[0])) + Math.max(...xs.map((v) => v[1]))) / 2; b.els.forEach((e) => (e.x = Math.round(e.x + dx))); });
     if (act === 'styleAll') { const e = EL(); const n = E.doc.blocks.reduce((k, x) => k + x.els.filter((y) => y !== e && y.role === e.role && y.box === e.box).length, 0);
-      if (confirm(`Copy this font, weight, size, letter spacing, colour and letter case to the other ${n} ${e.role === 'hero' ? 'main words' : 'lines'}?`))
+      if (await confirmBox(`Copy this style to the other ${n} ${e.role === 'hero' ? 'main words' : 'lines'}?`, { text: 'Font, weight, size, letter spacing, colour and letter case.', action: 'Copy style' }))
         edit(() => E.doc.blocks.forEach((x) => x.els.forEach((y) => { if (y !== e && y.role === e.role && y.box === e.box) ['font', 'weight', 'size', 'track', 'color', 'case', 'italic'].forEach((k) => (y[k] = e[k])); }))); }
     if (act === 'newFromWords') edit(() => { const a0 = Math.min(E.word, E.wordEnd ?? E.word), z0 = Math.max(E.word, E.wordEnd ?? E.word); const nb = newBlock(E.doc, a0, z0, b ? b.aroll : true); E.block = nb.id; E.el = null; E.word = null; E.wordEnd = null; });
-    if (act === 'saveTpl') { const name = prompt('Name this layout'); if (name) { try { saveTemplates([...E.templates, captureTemplate(b, name, measure)]); } catch (e) { toast(e.message, true); } } }
+    if (act === 'saveTpl') { const name = await promptBox('Name this layout'); if (name) { try { saveTemplates([...E.templates, captureTemplate(b, name, measure)]); } catch (e) { toast(e.message, true); } } }
   });
   async function saveTemplates(list) { try { E.templates = await api('PUT', '/api/caption-templates', list); drawPanel(); toast('Layouts saved.'); } catch (e) { toast(e.message, true); } }
 
